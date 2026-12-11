@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>用藥小幫手 - 電子化藥單系統</title>
+
+  <!-- Google Fonts: Noto Sans TC + Material Symbols Rounded (Material 3) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,1,0" rel="stylesheet" />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="top-app-bar" id="topAppBar">
+      <button type="button" class="nav-home-btn" id="navBackBtn" aria-label="返回上一頁">
+        <span class="nav-icon-badge">
+          <span class="material-symbols-rounded" id="navBackIcon">menu_book</span>
+        </span>
+        <span class="nav-label" id="navBackLabel">首頁</span>
+      </button>
+    </header>
+
+    <!-- Main Content Views -->
+    <main class="app-content" id="appContent">
+
+      <!-- ==================== 1. 首頁 ==================== -->
+      <section class="page-view active" id="page-home" data-page="home">
+        <div class="section-header">
+          <h1 class="page-title">檔案上傳</h1>
+        </div>
+
+        <!-- Upload Card -->
+        <div class="upload-card" id="uploadCard" role="button" tabindex="0" aria-label="點擊上傳藥袋照片">
+          <input type="file" id="prescriptionFileInput" accept="image/*" hidden />
+          <div class="upload-card-inner" id="uploadEmptyState">
+            <div class="upload-icon-circle">
+              <span class="material-symbols-rounded upload-cloud-icon">cloud_upload</span>
+            </div>
+            <p class="upload-hint-primary">點擊拍照或選擇藥袋照片</p>
+            <p class="upload-hint-secondary">支援 JPG、PNG 格式（OCR 解析接口已預留）</p>
+          </div>
+
+          <!-- Image Preview State -->
+          <div class="upload-preview-state hidden" id="uploadPreviewState">
+            <div class="preview-image-wrap">
+              <img id="uploadPreviewImg" alt="藥袋預覽圖片" />
+            </div>
+            <div class="preview-meta">
+              <span class="material-symbols-rounded preview-file-icon">image</span>
+              <span class="preview-file-name" id="uploadFileName">prescription.jpg</span>
+            </div>
+            <div class="preview-actions">
+              <button type="button" class="m3-btn m3-btn-tonal" id="reselectImageBtn">
+                <span class="material-symbols-rounded">refresh</span>
+                <span>重新選擇</span>
+              </button>
+              <button type="button" class="m3-btn m3-btn-filled" id="submitOcrBtn">
+                <span class="material-symbols-rounded">document_scanner</span>
+                <span>送出辨識</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Home Navigation Grid -->
+        <div class="home-nav-stack">
+          <!-- 我的藥單 -->
+          <button type="button" class="m3-nav-card m3-nav-card-wide tone-sage" data-navigate="prescriptions">
+            <div class="nav-card-top">
+              <span class="nav-card-title">我的藥單</span>
+              <span class="nav-card-icon-wrap">
+                <span class="material-symbols-rounded">medication</span>
+              </span>
+            </div>
+            <span class="nav-card-subtitle">過往藥單紀錄</span>
+          </button>
+
+          <!-- 過敏史 & 病史 (2 columns) -->
+          <div class="home-nav-row-2">
+            <button type="button" class="m3-nav-card tone-blush" data-navigate="allergies">
+              <div class="nav-card-top">
+                <span class="nav-card-title">過敏史</span>
+                <span class="nav-card-icon-wrap">
+                  <span class="material-symbols-rounded">healing</span>
+                </span>
+              </div>
+              <span class="nav-card-subtitle">藥物過敏</span>
+            </button>
+
+            <button type="button" class="m3-nav-card tone-oat" data-navigate="family-history">
+              <div class="nav-card-top">
+                <span class="nav-card-title">病史</span>
+                <span class="nav-card-icon-wrap">
+                  <span class="material-symbols-rounded">family_restroom</span>
+                </span>
+              </div>
+              <span class="nav-card-subtitle">家族病史</span>
+            </button>
+          </div>
+
+          <!-- 用藥提醒 -->
+          <button type="button" class="m3-nav-card m3-nav-card-wide tone-sky" data-navigate="med-reminders">
+            <div class="nav-card-top">
+              <span class="nav-card-title">用藥提醒</span>
+              <span class="nav-card-icon-wrap">
+                <span class="material-symbols-rounded">alarm</span>
+              </span>
+            </div>
+            <span class="nav-card-subtitle">設定個人作息，制定專屬用藥通知</span>
+          </button>
+
+          <!-- 定期回診提醒 -->
+          <button type="button" class="m3-nav-card m3-nav-card-wide tone-lavender" data-navigate="followup">
+            <div class="nav-card-top">
+              <span class="nav-card-title">定期回診提醒</span>
+              <span class="nav-card-icon-wrap">
+                <span class="material-symbols-rounded">calendar_month</span>
+              </span>
+            </div>
+            <span class="nav-card-subtitle">長期處方箋，可以自行修改時間</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- ==================== 2. 我的藥單 ==================== -->
+      <section class="page-view" id="page-prescriptions" data-page="prescriptions">
+        <div class="section-header">
+          <h1 class="page-title">我的藥單</h1>
+          <p class="page-subtitle">點擊藥單卡片查看分時段圖卡與語音說明</p>
+        </div>
+
+        <div class="prescriptions-grid" id="prescriptionsGrid">
+          <!-- Dynamically populated with Canvas thumbnail cards -->
+        </div>
+      </section>
+
+      <!-- ==================== 3. 藥單詳情 ==================== -->
+      <section class="page-view" id="page-prescription-detail" data-page="prescription-detail">
+        <div class="detail-header">
+          <div>
+            <h1 class="page-title" id="detailPrescriptionTitle">高血壓</h1>
+            <p class="page-subtitle" id="detailPrescriptionMeta">點擊喇叭按鈕即可語音朗讀用藥說明</p>
+          </div>
+          <button type="button" class="m3-icon-btn" id="stopAllSpeechBtn" title="停止朗讀" aria-label="停止朗讀" hidden>
+            <span class="material-symbols-rounded">stop_circle</span>
+          </button>
+        </div>
+
+        <div class="schedule-cards-list" id="scheduleCardsList">
+          <!-- Dynamically populated with HTML5 Canvas + TTS speaker overlays -->
+        </div>
+      </section>
+
+      <!-- ==================== 4. 過敏史 ==================== -->
+      <section class="page-view" id="page-allergies" data-page="allergies">
+        <div class="section-header">
+          <h1 class="page-title">過敏史</h1>
+          <p class="page-subtitle">紀錄曾過敏的藥品學名與症狀，看診時可提供醫師參考</p>
+        </div>
+
+        <form id="allergiesForm" class="record-form" autocomplete="off">
+          <div class="record-list" id="allergiesList"></div>
+
+          <button type="button" class="m3-btn m3-btn-tonal full-width-btn" id="addAllergyRowBtn">
+            <span class="material-symbols-rounded">add</span>
+            <span>新增過敏紀錄</span>
+          </button>
+
+          <div class="emergency-card">
+            <div class="emergency-card-header">
+              <span class="material-symbols-rounded">emergency</span>
+              <span>緊急聯絡人資訊</span>
+            </div>
+            <div class="m3-field">
+              <label for="allergyEmergencyName">緊急聯絡人</label>
+              <input type="text" id="allergyEmergencyName" placeholder="請輸入聯絡人姓名" />
+            </div>
+            <div class="m3-field">
+              <label for="allergyEmergencyPhone">電話</label>
+              <input type="tel" id="allergyEmergencyPhone" placeholder="請輸入聯絡電話（例：0912-345-678）" />
+            </div>
+          </div>
+
+          <button type="submit" class="m3-btn m3-btn-filled full-width-btn save-btn">
+            <span class="material-symbols-rounded">save</span>
+            <span>儲存過敏史</span>
+          </button>
+        </form>
+      </section>
+
+      <!-- ==================== 5. 家族病史 ==================== -->
+      <section class="page-view" id="page-family-history" data-page="family-history">
+        <div class="section-header">
+          <h1 class="page-title">家族病史</h1>
+          <p class="page-subtitle">紀錄家族常見疾病與罹患家人，協助醫師評估診療</p>
+        </div>
+
+        <form id="familyHistoryForm" class="record-form" autocomplete="off">
+          <div class="record-list" id="familyHistoryList"></div>
+
+          <button type="button" class="m3-btn m3-btn-tonal full-width-btn" id="addFamilyRowBtn">
+            <span class="material-symbols-rounded">add</span>
+            <span>新增家族病史</span>
+          </button>
+
+          <div class="emergency-card">
+            <div class="emergency-card-header">
+              <span class="material-symbols-rounded">emergency</span>
+              <span>緊急聯絡人資訊</span>
+            </div>
+            <div class="m3-field">
+              <label for="familyEmergencyName">緊急聯絡人</label>
+              <input type="text" id="familyEmergencyName" placeholder="請輸入聯絡人姓名" />
+            </div>
+            <div class="m3-field">
+              <label for="familyEmergencyPhone">電話</label>
+              <input type="tel" id="familyEmergencyPhone" placeholder="請輸入聯絡電話（例：0912-345-678）" />
+            </div>
+          </div>
+
+          <button type="submit" class="m3-btn m3-btn-filled full-width-btn save-btn">
+            <span class="material-symbols-rounded">save</span>
+            <span>儲存家族病史</span>
+          </button>
+        </form>
+      </section>
+
+      <!-- ==================== 6. 用藥提醒 ==================== -->
+      <section class="page-view" id="page-med-reminders" data-page="med-reminders">
+        <div class="section-header">
+          <h1 class="page-title">用藥提醒</h1>
+          <p class="page-subtitle">設置飯前飯後睡前個人時間（24小時制 時：分）</p>
+        </div>
+
+        <div class="reminder-times-list" id="reminderTimesList">
+          <!-- Dynamically populated: 早餐時間、午餐時間、晚餐時間、睡前時間 -->
+        </div>
+
+        <button type="button" class="m3-btn m3-btn-filled full-width-btn save-btn" id="saveMedRemindersBtn">
+          <span class="material-symbols-rounded">notifications_active</span>
+          <span>儲存用藥提醒時間</span>
+        </button>
+      </section>
+
+      <!-- ==================== 7. 定期回診提醒 ==================== -->
+      <section class="page-view" id="page-followup" data-page="followup">
+        <div class="section-header">
+          <h1 class="page-title">定期回診提醒</h1>
+        </div>
+
+        <!-- Expandable Create Trigger -->
+        <button type="button" class="create-reminder-trigger" id="toggleFollowupFormBtn" aria-expanded="false">
+          <span class="trigger-plus-badge">
+            <span class="material-symbols-rounded" id="toggleFollowupIcon">add</span>
+          </span>
+          <span class="trigger-text">建立新的提醒</span>
+        </button>
+
+        <!-- Collapsible Create Reminder Panel (Hidden by default) -->
+        <div class="collapsible-panel" id="followupFormPanel" aria-hidden="true">
+          <div class="collapsible-panel-inner">
+            <div class="followup-form-card">
+              <div class="m3-field">
+                <label for="followupPrescriptionSelect">選擇藥單</label>
+                <div class="select-wrap">
+                  <select id="followupPrescriptionSelect">
+                    <!-- Populated from prescriptions -->
+                  </select>
+                  <span class="material-symbols-rounded select-chevron">expand_more</span>
+                </div>
+              </div>
+
+              <div class="m3-field">
+                <label>設定回診日期</label>
+                <div class="date-wheel-group" aria-label="回診日期滑輪選擇器">
+                  <div class="wheel-select-wrap">
+                    <select id="followupYearSelect" class="wheel-select" aria-label="選擇年份"></select>
+                    <span class="material-symbols-rounded wheel-chevron">unfold_more</span>
+                  </div>
+                  <div class="wheel-select-wrap">
+                    <select id="followupMonthSelect" class="wheel-select" aria-label="選擇月份"></select>
+                    <span class="material-symbols-rounded wheel-chevron">unfold_more</span>
+                  </div>
+                  <div class="wheel-select-wrap">
+                    <select id="followupDaySelect" class="wheel-select" aria-label="選擇日期"></select>
+                    <span class="material-symbols-rounded wheel-chevron">unfold_more</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="followup-form-actions">
+                <button type="button" class="m3-btn m3-btn-tonal" id="cancelFollowupBtn">取消</button>
+                <button type="button" class="m3-btn m3-btn-filled" id="confirmFollowupBtn">確認</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Calendar Section -->
+        <div class="calendar-section">
+          <div class="calendar-heading-row">
+            <h2 class="calendar-heading">日曆：</h2>
+            <span class="calendar-swipe-hint">可左右滑動切換月份</span>
+          </div>
+
+          <div class="m3-calendar-card" id="calendarSwipeArea">
+            <div class="calendar-toolbar">
+              <div class="calendar-ym-selectors">
+                <div class="cal-ym-wrap">
+                  <select id="calYearSelect" class="cal-ym-select" aria-label="日曆年份"></select>
+                  <span class="material-symbols-rounded cal-ym-chevron">expand_more</span>
+                </div>
+                <div class="cal-ym-wrap">
+                  <select id="calMonthSelect" class="cal-ym-select" aria-label="日曆月份"></select>
+                  <span class="material-symbols-rounded cal-ym-chevron">expand_more</span>
+                </div>
+              </div>
+              <div class="calendar-nav-btns">
+                <button type="button" class="cal-icon-btn" id="calTodayBtn" title="回到本月" aria-label="回到本月">
+                  <span class="material-symbols-rounded">undo</span>
+                </button>
+                <button type="button" class="cal-icon-btn" id="calPrevMonthBtn" title="上個月" aria-label="上個月">
+                  <span class="material-symbols-rounded">chevron_left</span>
+                </button>
+                <button type="button" class="cal-icon-btn" id="calNextMonthBtn" title="下個月" aria-label="下個月">
+                  <span class="material-symbols-rounded">chevron_right</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="calendar-weekdays">
+              <span>週日</span>
+              <span>週一</span>
+              <span>週二</span>
+              <span>週三</span>
+              <span>週四</span>
+              <span>週五</span>
+              <span>週六</span>
+            </div>
+
+            <div class="calendar-days-grid" id="calendarDaysGrid">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+
+          <!-- Selected Date Reminders Detail -->
+          <div class="date-reminders-card" id="dateRemindersCard">
+            <div class="date-reminders-header">
+              <span class="material-symbols-rounded">event_note</span>
+              <span id="selectedDateLabel">本月回診提醒</span>
+            </div>
+            <div class="date-reminders-list" id="dateRemindersList"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Speaking Status Banner -->
+    <div class="tts-banner hidden" id="ttsBanner" role="status" aria-live="polite">
+      <span class="material-symbols-rounded tts-wave-icon">volume_up</span>
+      <span class="tts-banner-text" id="ttsBannerText">正在朗讀用藥說明...</span>
+      <button type="button" class="tts-stop-btn" id="ttsBannerStopBtn" aria-label="停止朗讀">
+        <span class="material-symbols-rounded">close</span>
+      </button>
+    </div>
+
+    <!-- Material 3 Snackbar -->
+    <div class="m3-snackbar" id="snackbar" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="js/mockData.js"></script>
+  <script src="js/canvasCard.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

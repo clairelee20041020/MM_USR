@@ -1,0 +1,1330 @@
+/* ==========================================================================
+   用藥小幫手 — Material 3 Expressive (溫柔簡約色彩)
+   ========================================================================== */
+
+:root {
+  /* Core Surface & Text Tokens (Soft Mist Sage & Warm Ivory) */
+  --md-sys-color-background: #F4F6F3;
+  --md-sys-color-surface: #F7F9F6;
+  --md-sys-color-surface-container-lowest: #FFFFFF;
+  --md-sys-color-surface-container-low: #F0F3EE;
+  --md-sys-color-surface-container: #E7ECE6;
+  --md-sys-color-surface-container-high: #DCE4DC;
+  --md-sys-color-on-surface: #1F2924;
+  --md-sys-color-on-surface-variant: #54635B;
+  --md-sys-color-outline: #8D9C94;
+  --md-sys-color-outline-variant: #D3DDD6;
+
+  /* Primary: Gentle Eucalyptus Sage */
+  --md-sys-color-primary: #4A7162;
+  --md-sys-color-on-primary: #FFFFFF;
+  --md-sys-color-primary-container: #D3E8DD;
+  --md-sys-color-on-primary-container: #15382B;
+
+  /* Expressive Soft Tonal Accents for Home Cards */
+  --tone-sage-bg: #DCECE3;
+  --tone-sage-fg: #1C3F31;
+  --tone-sage-icon-bg: #C5E0D2;
+
+  --tone-blush-bg: #F5E4E0;
+  --tone-blush-fg: #4D2722;
+  --tone-blush-icon-bg: #EAD0CA;
+
+  --tone-oat-bg: #F3ECE0;
+  --tone-oat-fg: #453823;
+  --tone-oat-icon-bg: #E6DAC6;
+
+  --tone-sky-bg: #DDECF2;
+  --tone-sky-fg: #1D3B47;
+  --tone-sky-icon-bg: #C6DFEA;
+
+  --tone-lavender-bg: #E7E5F3;
+  --tone-lavender-fg: #2E2A4A;
+  --tone-lavender-icon-bg: #D5D2E8;
+
+  /* Calendar Reminder Red (Gentle Expressive Coral-Red) */
+  --md-sys-color-reminder-red: #D95B55;
+  --md-sys-color-reminder-red-soft: #FCE5E3;
+  --md-sys-color-reminder-red-text: #7A231F;
+
+  /* Typography */
+  --font-sans: 'Noto Sans TC', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* Expressive Shape Scale */
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-xl: 28px;
+  --radius-pill: 9999px;
+
+  /* Motion (Material 3 Expressive Spring-like easing) */
+  --ease-expressive: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Soft Elevation */
+  --shadow-soft: 0 2px 10px rgba(31, 41, 36, 0.05);
+  --shadow-float: 0 10px 30px rgba(31, 41, 36, 0.1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background: radial-gradient(circle at top left, #EBF2EC 0%, #F4F6F3 45%, #EFECE6 100%);
+  color: var(--md-sys-color-on-surface);
+  min-height: 100dvh;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Mobile-First App Shell */
+.app-shell {
+  width: 100%;
+  max-width: 440px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  background-color: var(--md-sys-color-surface);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow-x: hidden;
+}
+
+@media (min-width: 500px) {
+  body {
+    padding: 20px 16px;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+
+  .app-shell {
+    min-height: calc(100dvh - 40px);
+    border-radius: 36px;
+    box-shadow: 0 20px 50px rgba(42, 61, 52, 0.12), 0 0 0 1px rgba(74, 113, 98, 0.08);
+    overflow: hidden;
+  }
+}
+
+/* ==========================================================================
+   Top App Bar
+   ========================================================================== */
+.top-app-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  padding: 16px 20px 12px;
+  background: rgba(247, 249, 246, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.nav-home-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px 6px 6px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 1.05rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s var(--ease-standard), transform 0.15s var(--ease-expressive);
+}
+
+.nav-home-btn:hover {
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.nav-home-btn:active {
+  transform: scale(0.97);
+}
+
+.nav-icon-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 14px;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nav-icon-badge .material-symbols-rounded {
+  font-size: 22px;
+}
+
+/* ==========================================================================
+   Main Content & Page Transitions
+   ========================================================================== */
+.app-content {
+  flex: 1;
+  padding: 4px 20px 96px;
+}
+
+.page-view {
+  display: none;
+  animation: pageFadeIn 0.28s var(--ease-expressive);
+}
+
+.page-view.active {
+  display: block;
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.section-header {
+  margin-bottom: 16px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--md-sys-color-on-surface);
+}
+
+.page-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.92rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ==========================================================================
+   Material 3 Expressive Buttons
+   ========================================================================== */
+.m3-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 22px;
+  border: none;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 0.98rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.16s var(--ease-expressive), background-color 0.2s, box-shadow 0.2s;
+}
+
+.m3-btn:active {
+  transform: scale(0.97);
+}
+
+.m3-btn .material-symbols-rounded {
+  font-size: 20px;
+}
+
+.m3-btn-filled {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  box-shadow: 0 2px 8px rgba(74, 113, 98, 0.24);
+}
+
+.m3-btn-filled:hover {
+  background: #3F6355;
+}
+
+.m3-btn-tonal {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.m3-btn-tonal:hover {
+  background: #C4DFD1;
+}
+
+.full-width-btn {
+  width: 100%;
+}
+
+.save-btn {
+  margin-top: 20px;
+  height: 52px;
+  font-size: 1.02rem;
+}
+
+.m3-icon-btn {
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--md-sys-color-reminder-red-soft);
+  color: var(--md-sys-color-reminder-red);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* ==========================================================================
+   Page 1: 首頁 (Home)
+   ========================================================================== */
+.upload-card {
+  background: linear-gradient(145deg, #4F7868 0%, #3E6456 100%);
+  color: #FFFFFF;
+  border-radius: var(--radius-xl);
+  padding: 24px 20px;
+  margin-bottom: 18px;
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(62, 100, 86, 0.18);
+  transition: transform 0.2s var(--ease-expressive), box-shadow 0.2s;
+}
+
+.upload-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px rgba(62, 100, 86, 0.22);
+}
+
+.upload-card.has-preview {
+  cursor: default;
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--shadow-soft);
+}
+
+.upload-card.has-preview:hover {
+  transform: none;
+}
+
+.upload-card-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 10px 0;
+}
+
+.upload-icon-circle {
+  width: 76px;
+  height: 76px;
+  border-radius: 26px;
+  background: rgba(255, 255, 255, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.upload-cloud-icon {
+  font-size: 46px;
+  color: #FFFFFF;
+}
+
+.upload-hint-primary {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 600;
+}
+
+.upload-hint-secondary {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+/* Upload Preview State */
+.upload-preview-state {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.preview-image-wrap {
+  width: 100%;
+  max-height: 210px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--md-sys-color-surface-container-low);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.preview-image-wrap img {
+  width: 100%;
+  max-height: 210px;
+  object-fit: contain;
+  display: block;
+}
+
+.preview-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--md-sys-color-surface-container-low);
+  font-size: 0.88rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.preview-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+/* Home Navigation Cards */
+.home-nav-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.home-nav-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.m3-nav-card {
+  border: none;
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 102px;
+  transition: transform 0.18s var(--ease-expressive), filter 0.2s;
+}
+
+.m3-nav-card:hover {
+  transform: translateY(-2px);
+  filter: brightness(0.98);
+}
+
+.m3-nav-card:active {
+  transform: scale(0.975);
+}
+
+.nav-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.nav-card-title {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.nav-card-icon-wrap {
+  width: 40px;
+  height: 40px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nav-card-icon-wrap .material-symbols-rounded {
+  font-size: 22px;
+}
+
+.nav-card-subtitle {
+  margin-top: 10px;
+  font-size: 0.88rem;
+  font-weight: 500;
+  opacity: 0.82;
+  align-self: flex-end;
+  text-align: right;
+}
+
+/* Soft Tonal Card Themes */
+.tone-sage {
+  background: var(--tone-sage-bg);
+  color: var(--tone-sage-fg);
+}
+.tone-sage .nav-card-icon-wrap {
+  background: var(--tone-sage-icon-bg);
+}
+
+.tone-blush {
+  background: var(--tone-blush-bg);
+  color: var(--tone-blush-fg);
+}
+.tone-blush .nav-card-icon-wrap {
+  background: var(--tone-blush-icon-bg);
+}
+
+.tone-oat {
+  background: var(--tone-oat-bg);
+  color: var(--tone-oat-fg);
+}
+.tone-oat .nav-card-icon-wrap {
+  background: var(--tone-oat-icon-bg);
+}
+
+.tone-sky {
+  background: var(--tone-sky-bg);
+  color: var(--tone-sky-fg);
+}
+.tone-sky .nav-card-icon-wrap {
+  background: var(--tone-sky-icon-bg);
+}
+
+.tone-lavender {
+  background: var(--tone-lavender-bg);
+  color: var(--tone-lavender-fg);
+}
+.tone-lavender .nav-card-icon-wrap {
+  background: var(--tone-lavender-icon-bg);
+}
+
+/* ==========================================================================
+   Page 2: 我的藥單 (Prescriptions Grid)
+   ========================================================================== */
+.prescriptions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px 14px;
+}
+
+.prescription-thumb-card {
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  border-radius: var(--radius-lg);
+  padding: 10px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-family: inherit;
+  box-shadow: var(--shadow-soft);
+  transition: transform 0.2s var(--ease-expressive), border-color 0.2s, box-shadow 0.2s;
+}
+
+.prescription-thumb-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--md-sys-color-primary);
+  box-shadow: 0 8px 20px rgba(74, 113, 98, 0.12);
+}
+
+.prescription-thumb-card:active {
+  transform: scale(0.97);
+}
+
+.thumb-canvas-wrap {
+  width: 100%;
+  aspect-ratio: 1 / 0.92;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #FFF4D9;
+}
+
+.thumb-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.thumb-title {
+  font-size: 1.06rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+}
+
+/* ==========================================================================
+   Page 3: 藥單詳情 (Canvas Schedule Cards + TTS Overlays)
+   ========================================================================== */
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.schedule-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.schedule-canvas-container {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-soft);
+  border: 1px solid rgba(216, 196, 152, 0.55);
+  background: #FFF4D9;
+}
+
+.schedule-canvas-container canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Interactive Speaker Overlay Buttons positioned over Canvas */
+.canvas-speaker-btn {
+  position: absolute;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.01);
+  color: #3B8FA9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  transition: transform 0.16s var(--ease-expressive), background-color 0.2s, color 0.2s;
+}
+
+.canvas-speaker-btn:hover {
+  background: rgba(59, 143, 169, 0.16);
+  transform: translate(-50%, -50%) scale(1.08);
+}
+
+.canvas-speaker-btn:active {
+  transform: translate(-50%, -50%) scale(0.94);
+}
+
+.canvas-speaker-btn .material-symbols-rounded {
+  font-size: 28px;
+}
+
+.canvas-speaker-btn.is-speaking {
+  background: #4A7162;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 6px rgba(74, 113, 98, 0.24);
+  animation: speakerPulse 1.2s infinite ease-in-out;
+}
+
+@keyframes speakerPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 4px rgba(74, 113, 98, 0.26);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgba(74, 113, 98, 0.08);
+  }
+}
+
+/* ==========================================================================
+   Pages 4 & 5: 過敏史 / 家族病史 (Editable Record Forms)
+   ========================================================================== */
+.record-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.record-item-card {
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+}
+
+.record-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.record-index-pill {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-primary-container);
+  background: var(--md-sys-color-primary-container);
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+}
+
+.record-delete-btn {
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.record-delete-btn:hover {
+  background: var(--md-sys-color-reminder-red-soft);
+  color: var(--md-sys-color-reminder-red);
+}
+
+.m3-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.m3-field label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.m3-field input,
+.m3-field select {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-sm);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 1rem;
+  outline: none;
+  transition: border-color 0.2s, background-color 0.2s, box-shadow 0.2s;
+}
+
+.m3-field input:focus,
+.m3-field select:focus {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-lowest);
+  box-shadow: 0 0 0 3px rgba(74, 113, 98, 0.14);
+}
+
+.emergency-card {
+  margin-top: 6px;
+  background: var(--tone-blush-bg);
+  border: 1.5px solid #E8CFC9;
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.emergency-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--tone-blush-fg);
+}
+
+.emergency-card input {
+  background: var(--md-sys-color-surface-container-lowest);
+}
+
+/* ==========================================================================
+   Page 6: 用藥提醒 (24h HH:MM Dropdown Selectors)
+   ========================================================================== */
+.reminder-times-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.reminder-time-row {
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: var(--shadow-soft);
+}
+
+.reminder-time-label-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.reminder-time-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.reminder-time-title {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+}
+
+.time-dropdown-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px 6px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.time-dropdown-pill:focus-within {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+
+.time-dropdown-pill .pill-chevron {
+  font-size: 20px;
+  color: var(--md-sys-color-primary);
+  margin-right: 2px;
+}
+
+.time-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: none;
+  border: none;
+  background-color: transparent;
+  font-family: 'Plus Jakarta Sans', var(--font-sans);
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+  padding: 4px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+  text-align: center;
+}
+
+.time-select:hover {
+  background: var(--md-sys-color-primary-container);
+}
+
+.time-colon {
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* ==========================================================================
+   Page 7: 定期回診提醒 (Collapsible Create Panel + Calendar)
+   ========================================================================== */
+.create-reminder-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  border: 1.5px dashed var(--md-sys-color-primary);
+  border-radius: var(--radius-lg);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-family: inherit;
+  font-size: 1.08rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.2s, transform 0.16s var(--ease-expressive);
+}
+
+.create-reminder-trigger:hover {
+  background: #C4DFD1;
+}
+
+.create-reminder-trigger:active {
+  transform: scale(0.985);
+}
+
+.trigger-plus-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 14px;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.28s var(--ease-expressive);
+}
+
+.create-reminder-trigger[aria-expanded="true"] .trigger-plus-badge {
+  transform: rotate(45deg);
+}
+
+/* Collapsible Panel (Closed by default) */
+.collapsible-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: 0;
+  transition:
+    grid-template-rows 0.34s var(--ease-expressive),
+    opacity 0.24s var(--ease-standard),
+    margin-top 0.3s var(--ease-expressive);
+}
+
+.collapsible-panel.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 14px;
+}
+
+.collapsible-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 2px;
+}
+
+.collapsible-panel.open .collapsible-panel-inner {
+  padding: 2px 2px 10px;
+}
+
+.followup-form-card {
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--shadow-soft);
+}
+
+.select-wrap {
+  position: relative;
+}
+
+.select-wrap select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: none;
+  padding-right: 40px;
+}
+
+.select-chevron {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* Date Wheel Dropdown Group (Year / Month / Day) */
+.date-wheel-group {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 8px;
+}
+
+.wheel-select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.wheel-select {
+  width: 100%;
+  height: 46px;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: none;
+  padding: 0 28px 0 12px !important;
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-sm);
+  background-color: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family: 'Plus Jakarta Sans', var(--font-sans);
+  font-size: 0.96rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wheel-chevron {
+  position: absolute;
+  right: 6px;
+  font-size: 18px;
+  color: var(--md-sys-color-primary);
+  pointer-events: none;
+}
+
+.followup-form-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+/* Calendar Card */
+.calendar-section {
+  margin-top: 22px;
+}
+
+.calendar-heading-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.calendar-heading {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+}
+
+.calendar-swipe-hint {
+  font-size: 0.78rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.m3-calendar-card {
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-soft);
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.calendar-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.calendar-ym-selectors {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cal-ym-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.cal-ym-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: none;
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-pill);
+  background-color: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  font-family: 'Plus Jakarta Sans', var(--font-sans);
+  font-size: 0.94rem;
+  font-weight: 700;
+  padding: 6px 26px 6px 12px;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.cal-ym-select:focus,
+.cal-ym-select:hover {
+  border-color: var(--md-sys-color-primary);
+  background-color: var(--md-sys-color-primary-container);
+}
+
+.cal-ym-chevron {
+  position: absolute;
+  right: 6px;
+  font-size: 18px;
+  color: var(--md-sys-color-on-surface-variant);
+  pointer-events: none;
+}
+
+.calendar-days-grid.slide-left {
+  animation: calSlideLeft 0.22s var(--ease-expressive);
+}
+
+.calendar-days-grid.slide-right {
+  animation: calSlideRight 0.22s var(--ease-expressive);
+}
+
+@keyframes calSlideLeft {
+  from { opacity: 0.4; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes calSlideRight {
+  from { opacity: 0.4; transform: translateX(-18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.calendar-nav-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cal-icon-btn {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.cal-icon-btn:hover {
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+}
+
+.calendar-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+  margin-bottom: 8px;
+}
+
+.calendar-days-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px 4px;
+}
+
+.cal-day-btn {
+  aspect-ratio: 1 / 1;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: 'Plus Jakarta Sans', var(--font-sans);
+  font-size: 0.95rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  position: relative;
+  transition: background-color 0.18s, transform 0.14s var(--ease-expressive), color 0.18s;
+}
+
+.cal-day-btn:hover {
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.cal-day-btn.other-month {
+  color: #B4C0B9;
+  font-weight: 500;
+}
+
+.cal-day-btn.is-today {
+  box-shadow: inset 0 0 0 2px var(--md-sys-color-primary);
+}
+
+/* Reminder Highlighted in Red */
+.cal-day-btn.has-reminder {
+  background: var(--md-sys-color-reminder-red);
+  color: #FFFFFF;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgba(217, 91, 85, 0.28);
+}
+
+.cal-day-btn.has-reminder:hover {
+  background: #C64A44;
+}
+
+.cal-day-btn.is-selected {
+  outline: 2.5px solid var(--md-sys-color-on-surface);
+  outline-offset: 2px;
+}
+
+/* Date Reminders Detail Box */
+.date-reminders-card {
+  margin-top: 14px;
+  background: var(--md-sys-color-surface-container-low);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+}
+
+.date-reminders-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+  margin-bottom: 10px;
+}
+
+.date-reminders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminder-chip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--md-sys-color-surface-container-lowest);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  border-left: 4px solid var(--md-sys-color-reminder-red);
+}
+
+.reminder-chip-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.reminder-chip-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+}
+
+.reminder-chip-date {
+  font-size: 0.8rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.reminder-empty-hint {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* ==========================================================================
+   Floating TTS Speaking Banner & Material 3 Snackbar
+   ========================================================================== */
+.tts-banner {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: calc(100% - 32px);
+  max-width: 400px;
+  background: #233B31;
+  color: #FFFFFF;
+  border-radius: var(--radius-pill);
+  padding: 10px 12px 10px 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: var(--shadow-float);
+  z-index: 50;
+}
+
+.tts-wave-icon {
+  color: #A6E0C8;
+}
+
+.tts-banner-text {
+  flex: 1;
+  font-size: 0.9rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tts-stop-btn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.m3-snackbar {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translate(-50%, 20px);
+  max-width: 390px;
+  width: calc(100% - 40px);
+  background: #26332D;
+  color: #F4F7F5;
+  padding: 14px 18px;
+  border-radius: 16px;
+  font-size: 0.92rem;
+  font-weight: 500;
+  box-shadow: var(--shadow-float);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 60;
+  transition: opacity 0.25s var(--ease-standard), transform 0.25s var(--ease-expressive);
+}
+
+.m3-snackbar.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
