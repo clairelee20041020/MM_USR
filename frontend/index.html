@@ -42,7 +42,7 @@
               <span class="material-symbols-rounded upload-cloud-icon">cloud_upload</span>
             </div>
             <p class="upload-hint-primary">點擊拍照或選擇藥袋照片</p>
-            <p class="upload-hint-secondary">支援 JPG、PNG 格式（OCR 解析接口已預留）</p>
+            <p class="upload-hint-secondary">支援 JPG、PNG；辨識後可逐項確認與修正</p>
           </div>
 
           <!-- Image Preview State -->
@@ -143,7 +143,13 @@
       <section class="page-view" id="page-prescription-detail" data-page="prescription-detail">
         <div class="detail-header">
           <div>
-            <h1 class="page-title" id="detailPrescriptionTitle">高血壓</h1>
+            <div class="detail-title-row">
+              <h1 class="page-title" id="detailPrescriptionTitle">高血壓</h1>
+              <button type="button" class="edit-prescription-title-btn" id="editPrescriptionTitleBtn">
+                <span class="material-symbols-rounded" aria-hidden="true">edit</span>
+                <span>編輯名稱</span>
+              </button>
+            </div>
             <p class="page-subtitle" id="detailPrescriptionMeta">點擊喇叭按鈕即可語音朗讀用藥說明</p>
           </div>
           <button type="button" class="m3-icon-btn" id="stopAllSpeechBtn" title="停止朗讀" aria-label="停止朗讀" hidden>
@@ -151,10 +157,28 @@
           </button>
         </div>
 
+        <div class="review-safety-note hidden" id="detailOcrNotice" role="status"></div>
+        <p class="medication-photo-disclaimer">藥品照片依劑型示意，並非該藥品的實物辨識照。</p>
+
         <div class="schedule-cards-list" id="scheduleCardsList">
           <!-- Dynamically populated with HTML5 Canvas + TTS speaker overlays -->
         </div>
       </section>
+
+      <dialog class="rename-prescription-dialog" id="renamePrescriptionDialog" aria-labelledby="renamePrescriptionDialogTitle">
+        <form id="renamePrescriptionForm">
+          <h2 id="renamePrescriptionDialogTitle">編輯藥單名稱</h2>
+          <p class="rename-prescription-hint">可輸入疾病或看診科別，方便分辨這份藥單。</p>
+          <div class="m3-field">
+            <label for="renamePrescriptionInput">藥單名稱</label>
+            <input id="renamePrescriptionInput" name="title" type="text" maxlength="40" autocomplete="off" required />
+          </div>
+          <div class="followup-form-actions">
+            <button type="button" class="m3-btn m3-btn-tonal" id="cancelRenamePrescriptionBtn">取消</button>
+            <button type="submit" class="m3-btn m3-btn-filled">儲存名稱</button>
+          </div>
+        </form>
+      </dialog>
 
       <!-- ==================== 4. 過敏史 ==================== -->
       <section class="page-view" id="page-allergies" data-page="allergies">

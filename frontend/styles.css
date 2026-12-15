@@ -402,6 +402,31 @@ body {
   gap: 10px;
 }
 
+/* OCR result notice */
+.review-safety-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  background: var(--tone-oat-bg);
+  color: var(--tone-oat-fg);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.review-safety-note .material-symbols-rounded {
+  flex: 0 0 auto;
+  font-size: 21px;
+}
+
+.medication-photo-disclaimer {
+  margin: 8px 2px 14px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.78rem;
+}
+
 /* Home Navigation Cards */
 .home-nav-stack {
   display: flex;
@@ -526,15 +551,15 @@ body {
 }
 
 .prescription-thumb-card {
+  position: relative;
   border: 1.5px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-lowest);
   border-radius: var(--radius-lg);
-  padding: 10px 10px 14px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
+  align-items: stretch;
+  gap: 8px;
   font-family: inherit;
   box-shadow: var(--shadow-soft);
   transition: transform 0.2s var(--ease-expressive), border-color 0.2s, box-shadow 0.2s;
@@ -548,6 +573,68 @@ body {
 
 .prescription-thumb-card:active {
   transform: scale(0.97);
+}
+
+.prescription-thumb-open {
+  width: 100%;
+  margin-top: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.prescription-thumb-open:focus-visible,
+.prescription-delete-btn:focus-visible {
+  outline: 3px solid rgba(74, 113, 98, 0.35);
+  outline-offset: 2px;
+}
+
+.prescription-thumb-actions {
+  position: absolute;
+  top: 18px;
+  right: 14px;
+  z-index: 2;
+}
+
+.prescription-delete-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid #F1D5D2;
+  border-radius: 50%;
+  background: var(--md-sys-color-reminder-red-soft);
+  color: var(--md-sys-color-reminder-red-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  cursor: pointer;
+}
+
+.prescription-delete-btn .material-symbols-rounded {
+  font-size: 20px;
+}
+
+.prescription-delete-btn:hover {
+  background: #F5D4D1;
+}
+
+.prescriptions-empty-state {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 22px 18px;
+  border: 1px dashed var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-md);
+  color: var(--md-sys-color-on-surface-variant);
+  text-align: center;
+  line-height: 1.6;
 }
 
 .thumb-canvas-wrap {
@@ -568,6 +655,9 @@ body {
   font-size: 1.06rem;
   font-weight: 700;
   color: var(--md-sys-color-on-surface);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 /* ==========================================================================
@@ -579,6 +669,69 @@ body {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 16px;
+}
+
+.detail-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.edit-prescription-title-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-pill);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.edit-prescription-title-btn .material-symbols-rounded {
+  font-size: 19px;
+}
+
+.edit-prescription-title-btn:focus-visible {
+  outline: 3px solid rgba(74, 113, 98, 0.35);
+  outline-offset: 2px;
+}
+
+.rename-prescription-dialog {
+  width: min(420px, calc(100% - 32px));
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: var(--shadow-float);
+}
+
+.rename-prescription-dialog::backdrop {
+  background: rgba(25, 35, 30, 0.42);
+}
+
+.rename-prescription-dialog h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.rename-prescription-hint {
+  margin: 6px 0 18px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.rename-prescription-dialog .followup-form-actions {
+  margin-top: 18px;
 }
 
 .schedule-cards-list {

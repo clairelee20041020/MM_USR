@@ -7,15 +7,37 @@ window.MedCanvasCard = (() => {
     before_meal: '飯前',
     after_meal: '飯後',
     anytime: '不限飯前飯後',
-    bedtime: '睡前'
+    bedtime: '睡前',
+    as_needed: '需要時依藥袋使用',
+    as_prescribed: '依藥袋指示'
   };
 
   const USAGE_TEXT = {
     oral: '口服',
     eye: '點眼睛',
     ear: '點耳朵或塗抹耳部',
-    topical: '外用塗抹'
+    topical: '外用塗抹',
+    as_prescribed: '依藥袋指示'
   };
+
+  const medicationPhotoAtlas = new Image();
+  let medicationPhotoAtlasReady = false;
+  const canvasRefreshers = new Map();
+  const PHOTO_CROPS = {
+    oval_tablet: { x: 0, y: 225, width: 430, height: 340 },
+    round_tablet: { x: 458, y: 225, width: 380, height: 340 },
+    capsule: { x: 858, y: 220, width: 455, height: 345 },
+    eye_drop: { x: 1340, y: 38, width: 292, height: 655 },
+    ointment: { x: 1630, y: 195, width: 540, height: 350 }
+  };
+  medicationPhotoAtlas.addEventListener('load', () => {
+    medicationPhotoAtlasReady = true;
+    canvasRefreshers.forEach((refresh, canvas) => {
+      if (canvas.isConnected) refresh();
+      else canvasRefreshers.delete(canvas);
+    });
+  });
+  medicationPhotoAtlas.src = new URL('../assets/medication-photos.png', document.currentScript.src).href;
 
   // ==================== TTS Controller (微軟 Edge-TTS 優先，失敗時退回瀏覽器語音) ====================
   let activeButton = null;
@@ -137,7 +159,12 @@ window.MedCanvasCard = (() => {
   function buildMedSpeech(periodLabel, med) {
     const timing = TIMING_TEXT[med.timing] || '依醫囑';
     const usage = USAGE_TEXT[med.usage] || '使用';
-    return `${periodLabel}，${med.name}，數量 ${med.quantity} ${med.unit || '顆'}，${timing}${usage}。`;
+    return `${periodLabel}，${med.name}，${doseSpeech(med)}，${timing}${usage}。`;
+  }
+
+  function doseSpeech(med) {
+    if (med.quantity === null || med.quantity === undefined || med.quantity === '') return '數量尚未辨識';
+    return `數量 ${med.quantity}${med.unit ? ` ${med.unit}` : ''}`;
   }
 
   function buildPeriodSpeech(schedule) {
@@ -145,7 +172,7 @@ window.MedCanvasCard = (() => {
     const parts = schedule.medications.map((med, idx) => {
       const timing = TIMING_TEXT[med.timing] || '依醫囑';
       const usage = USAGE_TEXT[med.usage] || '使用';
-      return `第${idx + 1}種，${med.name}，${med.quantity}${med.unit || '顆'}，${timing}${usage}`;
+      return `第${idx + 1}種，${med.name}，${doseSpeech(med)}，${timing}${usage}`;
     });
     return `${schedule.periodLabel}用藥，共有${count}種藥物。${parts.join('。')}。`;
   }
@@ -225,7 +252,7 @@ window.MedCanvasCard = (() => {
       ctx.moveTo(cx - r * 0.68, cy + 7);
       ctx.lineTo(cx + r * 0.68, cy + 7);
       ctx.stroke();
-    } else {
+    } else if (period === 'bedtime') {
       // Bedtime crescent moon
       ctx.fillStyle = '#5E6B9E';
       ctx.beginPath();
@@ -233,6 +260,12 @@ window.MedCanvasCard = (() => {
       ctx.arc(cx + 11, cy - 3, r * 0.38, 1.75 * Math.PI, 0.35 * Math.PI, true);
       ctx.closePath();
       ctx.fill();
+    } else {
+      ctx.fillStyle = '#A35443';
+      ctx.font = '700 23px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', cx, cy + 1);
     }
     ctx.restore();
   }
@@ -270,8 +303,23 @@ window.MedCanvasCard = (() => {
   function drawMedicationTile(ctx, x, y, size, form) {
     ctx.save();
     roundRect(ctx, x, y, size, size, 10);
-    ctx.fillStyle = '#3B90AB';
+    ctx.fillStyle = '#EAF1EC';
     ctx.fill();
+
+    if (medicationPhotoAtlasReady) {
+      const crop = PHOTO_CROPS[form] || PHOTO_CROPS.round_tablet;
+      const inset = 3;
+      const scale = Math.min((size - inset * 2) / crop.width, (size - inset * 2) / crop.height);
+      const drawWidth = crop.width * scale;
+      const drawHeight = crop.height * scale;
+      ctx.drawImage(
+        medicationPhotoAtlas,
+        crop.x, crop.y, crop.width, crop.height,
+        x + (size - drawWidth) / 2, y + (size - drawHeight) / 2, drawWidth, drawHeight
+      );
+      ctx.restore();
+      return;
+    }
 
     const cx = x + size / 2;
     const cy = y + size / 2;
@@ -337,30 +385,89 @@ window.MedCanvasCard = (() => {
     ctx.restore();
   }
 
-  function drawMiniPill(ctx, x, y, angle = -0.7) {
+  function drawMiniPill(ctx, x, y, angle = -0.7, scale = 1) {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
-    roundRect(ctx, -9, -4, 18, 8, 4);
+    ctx.scale(scale, scale);
+    // Keep the silhouette clearly capsule-shaped instead of a pointed tablet.
+    roundRect(ctx, -12, -7, 24, 14, 7);
     ctx.fillStyle = '#F59E42';
     ctx.fill();
+    ctx.save();
+    roundRect(ctx, -12, -7, 24, 14, 7);
+    ctx.clip();
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, -4, 9, 8);
+    ctx.fillRect(0, -7, 12, 14);
+    ctx.restore();
+    ctx.strokeStyle = '#E17F31';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(0, -6);
+    ctx.lineTo(0, 6);
+    ctx.stroke();
+    ctx.strokeStyle = '#173E4A';
+    ctx.lineWidth = 1.25;
+    roundRect(ctx, -12, -7, 24, 14, 7);
+    ctx.stroke();
     ctx.restore();
   }
 
   function drawMiniBowl(ctx, x, y) {
     ctx.save();
     ctx.translate(x, y);
-    // Rice top
+    // Bowl body
     ctx.beginPath();
-    ctx.arc(0, 0, 8, Math.PI, 0);
+    ctx.moveTo(-10, -2);
+    ctx.lineTo(10, -2);
+    ctx.quadraticCurveTo(7, 8, 0, 9);
+    ctx.quadraticCurveTo(-7, 8, -10, -2);
+    ctx.closePath();
+    ctx.fillStyle = '#F4A640';
+    ctx.fill();
+    ctx.strokeStyle = '#173E4A';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    // Rice surface and a few grains make it read as a meal bowl at small size.
+    ctx.beginPath();
+    ctx.ellipse(0, -2, 9.5, 4, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#FFF9EC';
     ctx.fill();
-    // Bowl bottom
+    ctx.strokeStyle = '#173E4A';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.fillStyle = '#E8C994';
+    [[-4, -2], [0, -3], [4, -1], [-1, 0]].forEach(([riceX, riceY]) => {
+      ctx.beginPath();
+      ctx.ellipse(riceX, riceY, 1.2, 0.65, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawArrow(ctx, x1, y1, x2, y2, color = '#1E3C47', lineWidth = 2.5, headLength = 5, headWidth = headLength * 0.5) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const length = Math.hypot(dx, dy);
+    if (!length) return;
+    const unitX = dx / length;
+    const unitY = dy / length;
+    const perpendicularX = -unitY;
+    const perpendicularY = unitX;
+    const baseX = x2 - headLength * unitX;
+    const baseY = y2 - headLength * unitY;
+    const shaftHalfWidth = lineWidth / 2;
+    ctx.save();
+    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(0, 0, 9.5, 0, Math.PI);
-    ctx.fillStyle = '#E38B4F';
+    ctx.moveTo(x1 + perpendicularX * shaftHalfWidth, y1 + perpendicularY * shaftHalfWidth);
+    ctx.lineTo(baseX + perpendicularX * shaftHalfWidth, baseY + perpendicularY * shaftHalfWidth);
+    ctx.lineTo(baseX + perpendicularX * headWidth, baseY + perpendicularY * headWidth);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(baseX - perpendicularX * headWidth, baseY - perpendicularY * headWidth);
+    ctx.lineTo(baseX - perpendicularX * shaftHalfWidth, baseY - perpendicularY * shaftHalfWidth);
+    ctx.lineTo(x1 - perpendicularX * shaftHalfWidth, y1 - perpendicularY * shaftHalfWidth);
+    ctx.closePath();
     ctx.fill();
     ctx.restore();
   }
@@ -373,44 +480,72 @@ window.MedCanvasCard = (() => {
     ctx.fill();
 
     if (timing === 'before_meal') {
-      // Pill before bowl
-      drawMiniPill(ctx, cx - 8, cy - 6);
-      drawMiniBowl(ctx, cx + 7, cy + 7);
-      // Diagonal divider
-      ctx.strokeStyle = '#1E3C47';
-      ctx.lineWidth = 2;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(Math.min(1, r / 27) * 0.98, Math.min(1, r / 27) * 0.98);
+      // Poster layout: pill at upper left, then arrow, then meal at lower right.
+      ctx.strokeStyle = '#173E4A';
+      ctx.lineWidth = 1.7;
       ctx.beginPath();
-      ctx.moveTo(cx - 11, cy + 12);
-      ctx.lineTo(cx + 12, cy - 11);
+      ctx.moveTo(17, -19);
+      ctx.lineTo(-18, 18);
       ctx.stroke();
+      drawMiniPill(ctx, -10, -11, -0.78, 0.9);
+      drawMiniBowl(ctx, 13, 13);
+      drawArrow(ctx, -4, -4, 6, 6, '#F18432', 3.8, 7.5, 6.5);
+      ctx.restore();
     } else if (timing === 'after_meal') {
-      // Bowl before pill
-      drawMiniBowl(ctx, cx - 7, cy - 5);
-      drawMiniPill(ctx, cx + 8, cy + 7);
-      ctx.strokeStyle = '#1E3C47';
-      ctx.lineWidth = 2;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(Math.min(1, r / 27) * 0.98, Math.min(1, r / 27) * 0.98);
+      // Same diagonal composition, reversed so the arrow leads from meal to pill.
+      ctx.strokeStyle = '#173E4A';
+      ctx.lineWidth = 1.7;
       ctx.beginPath();
-      ctx.moveTo(cx - 11, cy + 12);
-      ctx.lineTo(cx + 12, cy - 11);
+      ctx.moveTo(17, -19);
+      ctx.lineTo(-18, 18);
       ctx.stroke();
+      drawMiniBowl(ctx, -11, -11);
+      drawMiniPill(ctx, 12, 13, -0.78, 0.9);
+      drawArrow(ctx, -4, -4, 6, 6, '#F18432', 3.8, 7.5, 6.5);
+      ctx.restore();
     } else if (timing === 'bedtime') {
       ctx.fillStyle = '#FFF3B0';
       ctx.beginPath();
-      ctx.arc(cx, cy, 11, 0.25 * Math.PI, 1.85 * Math.PI);
-      ctx.arc(cx + 6, cy - 2, 9, 1.75 * Math.PI, 0.35 * Math.PI, true);
+      ctx.arc(cx - 8, cy, 9, 0.25 * Math.PI, 1.85 * Math.PI);
+      ctx.arc(cx - 4, cy - 3, 8, 1.75 * Math.PI, 0.35 * Math.PI, true);
       ctx.closePath();
       ctx.fill();
-    } else {
-      // Anytime (X)
-      ctx.strokeStyle = '#1C2B30';
+    } else if (timing === 'anytime') {
+      ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 4.5;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(cx - 10, cy - 10);
-      ctx.lineTo(cx + 10, cy + 10);
-      ctx.moveTo(cx + 10, cy - 10);
-      ctx.lineTo(cx - 10, cy + 10);
+      ctx.moveTo(cx - 8, cy - 8);
+      ctx.lineTo(cx + 8, cy + 8);
+      ctx.moveTo(cx + 8, cy - 8);
+      ctx.lineTo(cx - 8, cy + 8);
       ctx.stroke();
+    } else if (timing === 'as_needed') {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 9px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('需要時', cx, cy);
+    } else {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 9px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('依藥袋', cx, cy);
+    }
+
+    if (timing === 'bedtime') {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 9px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('睡前', cx + 8, cy);
     }
     ctx.restore();
   }
@@ -421,28 +556,48 @@ window.MedCanvasCard = (() => {
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = '#3B90AB';
     ctx.fill();
+    ctx.clip();
 
     if (usage === 'oral') {
-      // Friendly head + mouth taking pill
-      ctx.fillStyle = '#F7C6A3';
-      ctx.beginPath();
-      ctx.arc(cx, cy - 3, 10, 0, Math.PI * 2);
-      ctx.fill();
-      // Shoulders
+      // Front-facing person: the pill and arrow line up with the centered mouth.
       ctx.fillStyle = '#5D6E75';
       ctx.beginPath();
-      ctx.arc(cx, cy + 16, 12, Math.PI, 0);
+      ctx.moveTo(cx - 14, cy + 25);
+      ctx.quadraticCurveTo(cx - 14, cy + 12, cx - 6, cy + 10);
+      ctx.lineTo(cx - 2, cy + 6);
+      ctx.lineTo(cx + 5, cy + 6);
+      ctx.lineTo(cx + 9, cy + 10);
+      ctx.quadraticCurveTo(cx + 15, cy + 12, cx + 15, cy + 25);
+      ctx.closePath();
       ctx.fill();
-      // Open mouth
-      ctx.fillStyle = '#C94E4E';
+
+      ctx.fillStyle = '#F7C6A3';
+      ctx.strokeStyle = '#173E4A';
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.arc(cx, cy + 1, 3.2, 0, Math.PI * 2);
+      ctx.ellipse(cx + 1, cy - 5, 11, 12, 0, 0, Math.PI * 2);
       ctx.fill();
-      // Small white pill near mouth
+      ctx.stroke();
+
+      // Front-facing features are centered on the head so the mouth reads clearly.
+      ctx.fillStyle = '#26343A';
+      ctx.beginPath();
+      ctx.arc(cx - 3, cy - 9, 1.35, 0, Math.PI * 2);
+      ctx.arc(cx + 5, cy - 9, 1.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#D99670';
+      ctx.beginPath();
+      ctx.ellipse(cx + 1, cy - 2, 1.4, 2.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#762C34';
+      ctx.beginPath();
+      ctx.ellipse(cx + 1, cy + 3, 3, 3.8, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(cx - 8, cy + 1, 3, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(cx - 1.2, cy + 1, 4.4, 1.2);
+
+      drawMiniPill(ctx, cx - 18, cy + 3, 0, 0.65);
+      drawArrow(ctx, cx - 9, cy + 3, cx - 2.5, cy + 3, '#F18432', 1.8, 3.5, 2);
     } else if (usage === 'eye') {
       // Eye outline
       ctx.strokeStyle = '#1C2B30';
@@ -478,15 +633,89 @@ window.MedCanvasCard = (() => {
       ctx.beginPath();
       ctx.arc(cx - 1, cy - 1, 5, -0.6 * Math.PI, 0.45 * Math.PI);
       ctx.stroke();
-    } else {
-      // Topical / hand ointment
+    } else if (usage === 'topical') {
+      // One connected hand and forearm silhouette, with the ointment tube above it.
+      ctx.save();
+      ctx.translate(0, 7);
       ctx.fillStyle = '#F7C6A3';
-      roundRect(ctx, cx - 11, cy - 4, 22, 12, 6);
-      ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#173E4A';
+      ctx.lineWidth = 1.55;
+      ctx.lineJoin = 'round';
       ctx.beginPath();
-      ctx.arc(cx, cy - 7, 5, 0, Math.PI * 2);
+      ctx.moveTo(cx + 21, cy + 7);
+      ctx.lineTo(cx + 10, cy + 7);
+      ctx.quadraticCurveTo(cx + 6, cy + 7, cx + 3, cy + 4);
+      ctx.lineTo(cx - 15, cy + 4);
+      ctx.quadraticCurveTo(cx - 19, cy + 4, cx - 19, cy + 1);
+      ctx.quadraticCurveTo(cx - 19, cy - 2, cx - 15, cy - 2);
+      ctx.lineTo(cx - 5, cy - 2);
+      ctx.quadraticCurveTo(cx - 8, cy - 5, cx - 12, cy - 5);
+      ctx.lineTo(cx - 18, cy - 5);
+      ctx.quadraticCurveTo(cx - 21, cy - 5, cx - 21, cy - 8);
+      ctx.quadraticCurveTo(cx - 21, cy - 11, cx - 18, cy - 11);
+      ctx.lineTo(cx - 3, cy - 11);
+      ctx.quadraticCurveTo(cx + 4, cy - 15, cx + 9, cy - 8);
+      ctx.lineTo(cx + 13, cy - 2);
+      ctx.lineTo(cx + 21, cy - 2);
+      ctx.closePath();
       ctx.fill();
+      ctx.stroke();
+
+      // Finger creases keep the fingers readable without breaking the silhouette.
+      ctx.strokeStyle = '#C77F65';
+      ctx.lineWidth = 1;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 15, cy + 1);
+      ctx.lineTo(cx - 5, cy + 1);
+      ctx.moveTo(cx - 16, cy - 4);
+      ctx.lineTo(cx - 7, cy - 4);
+      ctx.stroke();
+      ctx.restore();
+
+      // Angled tube points down toward the palm, as in the supplied reference.
+      ctx.save();
+      ctx.translate(cx + 3, cy - 9);
+      ctx.rotate(0.27);
+      ctx.beginPath();
+      ctx.moveTo(-6, -15);
+      ctx.lineTo(6, -15);
+      ctx.lineTo(5.5, 2);
+      ctx.lineTo(2.5, 7);
+      ctx.lineTo(-2.5, 7);
+      ctx.lineTo(-5.5, 2);
+      ctx.closePath();
+      ctx.fillStyle = '#EAF3F5';
+      ctx.fill();
+      ctx.strokeStyle = '#173E4A';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#4BC2D7';
+      ctx.fillRect(-5, -4, 10, 5);
+      ctx.strokeStyle = '#173E4A';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-2.5, 7);
+      ctx.lineTo(-2, 10);
+      ctx.lineTo(2, 10);
+      ctx.lineTo(2.5, 7);
+      ctx.closePath();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Cream rests directly on the lowered, flatter palm under the tube tip.
+      ctx.fillStyle = '#FFF7E9';
+      ctx.beginPath();
+      ctx.ellipse(cx + 2, cy + 3.5, 3.5, 2.2, -0.15, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#173E4A';
+      ctx.font = '700 9px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('依藥袋', cx, cy);
     }
 
     ctx.restore();
@@ -529,10 +758,10 @@ window.MedCanvasCard = (() => {
     ctx.font = '700 24px "Noto Sans TC", sans-serif';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText(schedule.periodLabel, 88, 46);
+    ctx.fillText(schedule.periodLabel, 88, 46, 220);
 
     // Period Speaker Coordinates
-    const headerSpeakerPos = { x: 172, y: 45 };
+    const headerSpeakerPos = { x: 334, y: 45 };
     if (isThumbnail) {
       drawSpeakerIcon(ctx, headerSpeakerPos.x, headerSpeakerPos.y, 0.9);
     }
@@ -584,16 +813,24 @@ window.MedCanvasCard = (() => {
 
       // Quantity
       ctx.fillStyle = '#3AA3C7';
-      ctx.font = '700 24px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`×${med.quantity}`, 128, rowCy);
+      if (med.quantity === null || med.quantity === undefined || med.quantity === '') {
+        ctx.font = '700 23px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
+        ctx.fillText('×?', 128, rowCy - 5);
+        ctx.fillStyle = '#53645C';
+        ctx.font = '600 9px "Noto Sans TC", sans-serif';
+        ctx.fillText('數量待辨', 128, rowCy + 14);
+      } else {
+        ctx.font = '700 24px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
+        ctx.fillText(`×${med.quantity}`, 128, rowCy);
+      }
 
       // Timing Pictogram
-      drawTimingBadge(ctx, 196, rowCy, 23, med.timing);
+      drawTimingBadge(ctx, 196, rowCy, 27, med.timing);
 
       // Usage Pictogram
-      drawUsageBadge(ctx, 264, rowCy, 23, med.usage);
+      drawUsageBadge(ctx, 264, rowCy, 27, med.usage);
 
       // Row Speaker Position
       const rowSpeakerX = 334;
@@ -623,7 +860,9 @@ window.MedCanvasCard = (() => {
     const canvas = document.createElement('canvas');
     container.appendChild(canvas);
 
-    const anchors = renderScheduleToCanvas(canvas, schedule, { isThumbnail: false });
+    const refreshCanvas = () => renderScheduleToCanvas(canvas, schedule, { isThumbnail: false });
+    canvasRefreshers.set(canvas, refreshCanvas);
+    const anchors = refreshCanvas();
 
     anchors.forEach((anchor) => {
       const btn = document.createElement('button');
@@ -654,7 +893,9 @@ window.MedCanvasCard = (() => {
     const canvas = document.createElement('canvas');
     const firstSchedule = prescription.schedules[0];
     if (firstSchedule) {
-      renderScheduleToCanvas(canvas, firstSchedule, { isThumbnail: true });
+      const refreshCanvas = () => renderScheduleToCanvas(canvas, firstSchedule, { isThumbnail: true });
+      canvasRefreshers.set(canvas, refreshCanvas);
+      refreshCanvas();
     }
     return canvas;
   }

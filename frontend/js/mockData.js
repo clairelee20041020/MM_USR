@@ -236,6 +236,27 @@ window.MedHelperData = (() => {
     getPrescriptionById(id) {
       return this.getPrescriptions().find((p) => p.id === id) || null;
     },
+    addPrescription(prescription) {
+      const prescriptions = this.getPrescriptions();
+      prescriptions.unshift(prescription);
+      saveJson(STORAGE_KEYS.PRESCRIPTIONS, prescriptions);
+      return prescription;
+    },
+    updatePrescriptionTitle(id, title) {
+      const prescriptions = this.getPrescriptions();
+      const prescription = prescriptions.find((item) => item.id === id);
+      if (!prescription) return false;
+      prescription.title = title;
+      saveJson(STORAGE_KEYS.PRESCRIPTIONS, prescriptions);
+      return true;
+    },
+    deletePrescription(id) {
+      const prescriptions = this.getPrescriptions();
+      const remaining = prescriptions.filter((item) => item.id !== id);
+      if (remaining.length === prescriptions.length) return false;
+      saveJson(STORAGE_KEYS.PRESCRIPTIONS, remaining);
+      return true;
+    },
     getAllergies() {
       return loadJson(STORAGE_KEYS.ALLERGIES, {
         items: [

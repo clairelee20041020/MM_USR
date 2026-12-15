@@ -15,6 +15,7 @@
     currentPage: 'home',
     selectedPrescriptionId: null,
     selectedUploadFile: null,
+    selectedUploadUrl: null,
     allergiesData: deepClone(Data.getAllergies()),
     familyData: deepClone(Data.getFamilyHistory()),
     medReminders: deepClone(Data.getMedReminders()),
@@ -117,19 +118,61 @@
     });
   }
 
-  // ==================== Page 1: 檔案上傳（預留 OCR 接口） ====================
-  /**
-   * 預留給後續「生成藥單」OCR API 串接的函式接口
-   * @param {File} file 使用者選擇的藥袋圖片檔案
-   */
+  // ==================== Page 1: 藥袋 OCR 與自動生成藥單 ====================
   async function uploadPrescriptionToOCR(file) {
-    // TODO: 後續串接後端 OpenCV + OCR + Regex API，例如：
-    // const formData = new FormData();
-    // formData.append('image', file);
-    // const res = await fetch('/api/prescriptions/parse', { method: 'POST', body: formData });
-    // return await res.json();
-    console.info('[OCR API Hook Ready] 準備上傳藥袋圖片:', file.name, file.type, file.size);
-    return { status: 'pending_integration', fileName: file.name };
+    const formData = new FormData();
+    formData.append('image', file);
+
+    try {
+      const response = await fetch('/api/ocr', { method: 'POST', body: formData });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('目前開啟的網址沒有 OCR 後端。請啟動本機伺服器，並使用 http://localhost:8765 開啟網頁。');
+      }
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `OCR 服務回應 ${response.status}`);
+
+      const parsed = result.prescription || {};
+      const medications = Array.isArray(parsed.medications) ? parsed.medications : [];
+      if (!medications.length) {
+        showSnackbar('目前無法可靠辨識藥名與用法；請重新拍攝，或先由藥師協助確認。');
+        return;
+      }
+
+      const periodLabels = {
+        morning: '早上', noon: '中午', evening: '晚上', bedtime: '睡前', pending: '時段待辨識'
+      };
+      const periodOrder = ['morning', 'noon', 'evening', 'bedtime', 'pending'];
+      const schedules = periodOrder.map((period) => ({
+        period,
+        periodLabel: periodLabels[period],
+        medications: medications.filter((med) => (periodLabels[med.period] ? med.period : 'pending') === period).map((med) => ({
+          name: med.name || '藥名待辨識',
+          form: med.form || 'round_tablet',
+          quantity: Number(med.quantity) > 0 ? Number(med.quantity) : null,
+          unit: med.unit || '',
+          timing: med.timing || 'as_prescribed',
+          usage: med.usage || 'as_prescribed'
+        }))
+      })).filter((schedule) => schedule.medications.length);
+
+      const prescription = {
+        id: `rx-upload-${Date.now()}`,
+        title: parsed.title || '新藥單',
+        hospital: parsed.hospital || '',
+        schedules,
+        ocrWarnings: Array.isArray(result.warnings) ? result.warnings : []
+      };
+      Data.addPrescription(prescription);
+      state.selectedPrescriptionId = prescription.id;
+      navigateTo('prescription-detail', { prescriptionId: prescription.id });
+    } catch (error) {
+      console.warn('藥袋 OCR 暫時無法使用：', error);
+      const message = error instanceof TypeError
+        ? '無法連到 OCR 後端。請先啟動本機伺服器，再用 http://localhost:8765 開啟網頁。'
+        : error.message;
+      showSnackbar(`辨識服務暫時無法使用：${message}`);
+    }
   }
 
   function initUploadCard() {
@@ -164,8 +207,9 @@
       if (!file) return;
 
       state.selectedUploadFile = file;
-      const objectUrl = URL.createObjectURL(file);
-      previewImg.src = objectUrl;
+      if (state.selectedUploadUrl) URL.revokeObjectURL(state.selectedUploadUrl);
+      state.selectedUploadUrl = URL.createObjectURL(file);
+      previewImg.src = state.selectedUploadUrl;
       fileNameEl.textContent = file.name;
 
       emptyState.classList.add('hidden');
@@ -182,8 +226,14 @@
     submitOcrBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (!state.selectedUploadFile) return;
-      await uploadPrescriptionToOCR(state.selectedUploadFile);
-      showSnackbar(`已選擇「${state.selectedUploadFile.name}」，待串接生成藥單 OCR API！`);
+      submitOcrBtn.disabled = true;
+      submitOcrBtn.querySelector('span:last-child').textContent = '影像辨識中…';
+      try {
+        await uploadPrescriptionToOCR(state.selectedUploadFile);
+      } finally {
+        submitOcrBtn.disabled = false;
+        submitOcrBtn.querySelector('span:last-child').textContent = '送出辨識';
+      }
     });
   }
 
@@ -193,11 +243,22 @@
     grid.innerHTML = '';
 
     const prescriptions = Data.getPrescriptions();
+    if (!prescriptions.length) {
+      const emptyState = document.createElement('p');
+      emptyState.className = 'prescriptions-empty-state';
+      emptyState.textContent = '目前沒有藥單紀錄。可回到首頁上傳藥袋，建立新的小藥單。';
+      grid.appendChild(emptyState);
+      return;
+    }
+
     prescriptions.forEach((rx) => {
-      const card = document.createElement('button');
-      card.type = 'button';
+      const card = document.createElement('article');
       card.className = 'prescription-thumb-card';
-      card.setAttribute('aria-label', `查看${rx.title}藥單`);
+
+      const openButton = document.createElement('button');
+      openButton.type = 'button';
+      openButton.className = 'prescription-thumb-open';
+      openButton.setAttribute('aria-label', `查看${rx.title}藥單`);
 
       const canvasWrap = document.createElement('div');
       canvasWrap.className = 'thumb-canvas-wrap';
@@ -207,13 +268,38 @@
       title.className = 'thumb-title';
       title.textContent = rx.title;
 
-      card.appendChild(canvasWrap);
-      card.appendChild(title);
-
-      card.addEventListener('click', () => {
+      openButton.appendChild(canvasWrap);
+      openButton.appendChild(title);
+      openButton.addEventListener('click', () => {
         navigateTo('prescription-detail', { prescriptionId: rx.id });
       });
 
+      const actions = document.createElement('div');
+      actions.className = 'prescription-thumb-actions';
+
+      const deleteButton = document.createElement('button');
+      deleteButton.type = 'button';
+      deleteButton.className = 'prescription-delete-btn';
+      deleteButton.setAttribute('aria-label', `刪除「${rx.title}」藥單`);
+      deleteButton.title = `刪除「${rx.title}」藥單`;
+      deleteButton.innerHTML = '<span class="material-symbols-rounded" aria-hidden="true">delete</span>';
+      deleteButton.addEventListener('click', () => {
+        const confirmed = window.confirm(`確定刪除「${rx.title}」嗎？刪除後將無法復原。`);
+        if (!confirmed) return;
+
+        if (!Data.deletePrescription(rx.id)) {
+          showSnackbar('找不到這份藥單，請重新整理清單。');
+          renderPrescriptionsGrid();
+          return;
+        }
+
+        renderPrescriptionsGrid();
+        showSnackbar(`已刪除「${rx.title}」藥單`);
+      });
+
+      actions.appendChild(deleteButton);
+      card.appendChild(actions);
+      card.appendChild(openButton);
       grid.appendChild(card);
     });
   }
@@ -228,12 +314,56 @@
       ? `${rx.hospital} · 點擊喇叭即可語音朗讀`
       : '點擊喇叭按鈕即可語音朗讀用藥說明';
 
+    const ocrNotice = document.getElementById('detailOcrNotice');
+    ocrNotice.textContent = Array.isArray(rx.ocrWarnings) ? rx.ocrWarnings.join(' ') : '';
+    ocrNotice.classList.toggle('hidden', !ocrNotice.textContent);
+
     const list = document.getElementById('scheduleCardsList');
     list.innerHTML = '';
 
     rx.schedules.forEach((schedule) => {
       const cardEl = CanvasCard.createInteractiveScheduleCard(schedule);
       list.appendChild(cardEl);
+    });
+  }
+
+  function initPrescriptionTitleEvents() {
+    const dialog = document.getElementById('renamePrescriptionDialog');
+    const form = document.getElementById('renamePrescriptionForm');
+    const input = document.getElementById('renamePrescriptionInput');
+
+    document.getElementById('editPrescriptionTitleBtn').addEventListener('click', () => {
+      const prescription = Data.getPrescriptionById(state.selectedPrescriptionId);
+      if (!prescription) return;
+      input.value = prescription.title || '';
+      dialog.showModal();
+      input.focus();
+      input.select();
+    });
+
+    document.getElementById('cancelRenamePrescriptionBtn').addEventListener('click', () => {
+      dialog.close();
+    });
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const title = input.value.trim();
+      if (!title) {
+        showSnackbar('請輸入藥單名稱');
+        input.focus();
+        return;
+      }
+
+      const saved = Data.updatePrescriptionTitle(state.selectedPrescriptionId, title);
+      if (!saved) {
+        dialog.close();
+        showSnackbar('找不到這份藥單，請返回「我的藥單」重新開啟。');
+        return;
+      }
+
+      dialog.close();
+      renderPrescriptionDetail(state.selectedPrescriptionId);
+      showSnackbar(`藥單名稱已更新為「${title}」`);
     });
   }
 
@@ -792,6 +922,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     initNavigation();
     initUploadCard();
+    initPrescriptionTitleEvents();
     initAllergiesEvents();
     initFamilyHistoryEvents();
     initMedRemindersEvents();
