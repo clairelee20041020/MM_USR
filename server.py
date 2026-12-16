@@ -8,6 +8,7 @@
 
 import asyncio
 import base64
+from difflib import SequenceMatcher
 import hashlib
 import json
 import os
@@ -114,7 +115,7 @@ def rectify_prescription_page(image):
 
 
 def preprocess_prescription_image(image_bytes: bytes):
-    """校正藥袋紙面並保留灰階細節，避免強二值化抹掉淺色文字。"""
+    """校正藥袋紙面並強化對比與銳利度，讓點陣列印與小字藥袋也能清晰辨識。"""
     image_array = np.frombuffer(image_bytes, dtype=np.uint8)
     image = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
     if image is None:
@@ -127,11 +128,197 @@ def preprocess_prescription_image(image_bytes: bytes):
         image = cv2.resize(image, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA)
 
     image = rectify_prescription_page(image)
+
+    # 手機拍攝或壓縮後的藥袋字體常偏小（10~14px），適度放大可大幅提升 Tesseract 辨識率
+    rect_h, rect_w = image.shape[:2]
+    rect_longest = max(rect_h, rect_w)
+    if rect_longest < 2200:
+        up_scale = 2200.0 / rect_longest
+        image = cv2.resize(
+            image,
+            (int(rect_w * up_scale), int(rect_h * up_scale)),
+            interpolation=cv2.INTER_CUBIC,
+        )
+
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    return cv2.GaussianBlur(gray, (3, 3), 0)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+    enhanced = clahe.apply(gray)
+    blurred = cv2.GaussianBlur(enhanced, (0, 0), 1.5)
+    return cv2.addWeighted(enhanced, 1.5, blurred, -0.5, 0)
 
 
-def parse_prescription_text(text: str):
+def join_row_tokens(words):
+    """由左到右串接同行文字；相鄰中文字之間不插入多餘空白。"""
+    result = []
+    for word in words:
+        token = word["text"]
+        if not result:
+            result.append(token)
+            continue
+        prev = result[-1]
+        if re.search(r"[\u4e00-\u9fff]$", prev) and re.match(r"^[\u4e00-\u9fff]", token):
+            result.append(token)
+        else:
+            result.append(" " + token)
+    return "".join(result).strip()
+
+
+def extract_spatial_rows(processed, lang: str, config: str = "--oem 1 --psm 6"):
+    """使用 Tesseract 2D 座標，嚴格由上到下分列、再由左到右排序每個文字區塊。"""
+    data = pytesseract.image_to_data(processed, lang=lang, config=config, output_type=pytesseract.Output.DICT)
+    img_h = processed.shape[0]
+    words = []
+    for i, raw_text in enumerate(data["text"]):
+        text = raw_text.strip()
+        if not text:
+            continue
+        x = int(data["left"][i])
+        y = int(data["top"][i])
+        w = int(data["width"][i])
+        h = int(data["height"][i])
+        # 過濾掉跨越多列的垂直表格框線雜訊
+        if w <= 0 or h <= 0 or h > img_h * 0.08:
+            continue
+        words.append({
+            "text": text,
+            "x": x,
+            "y": y,
+            "w": w,
+            "h": h,
+            "cy": y + h / 2.0,
+        })
+
+    # 1. 由上到下依垂直中心點（cy）群組為視覺列
+    words.sort(key=lambda item: item["cy"])
+    rows = []
+    for word in words:
+        if not rows or abs(word["cy"] - rows[-1]["cy"]) > max(18.0, word["h"] * 0.72):
+            rows.append({
+                "cy": word["cy"],
+                "top": word["y"],
+                "bottom": word["y"] + word["h"],
+                "words": [word],
+            })
+        else:
+            row = rows[-1]
+            row["words"].append(word)
+            row["top"] = min(row["top"], word["y"])
+            row["bottom"] = max(row["bottom"], word["y"] + word["h"])
+            row["cy"] = sum(item["cy"] for item in row["words"]) / len(row["words"])
+
+    # 2. 每一列內嚴格由左到右（x 由小到大）排序
+    for row in rows:
+        row["words"].sort(key=lambda item: item["x"])
+        row["text"] = join_row_tokens(row["words"])
+    return rows
+
+
+def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: bool):
+    """
+    偵測常見「左：藥品名稱 ｜ 中：服用方法與每次數量 ｜ 右：總量」橫向表格藥袋：
+    依 2D 座標由上到下逐列讀取，切開左右欄位並對單一儲存格做高解析單行辨識。
+    """
+    img_h, img_w = processed.shape[:2]
+    all_rows = (rows_zh or []) + (rows_en or [])
+
+    header_row = None
+    regimen_col_x = None
+    total_col_x = None
+
+    for row in all_rows:
+        reg_word = next((w for w in row["words"] if re.search(r"服用|用法", w["text"])), None)
+        if not reg_word or reg_word["x"] < img_w * 0.25:
+            continue
+        header_row = row
+        regimen_col_x = reg_word["x"]
+        right_header = next(
+            (w for w in row["words"] if w["x"] > regimen_col_x + 180 and re.search(r"總量|數量|ot:|Qty|\|", w["text"], re.IGNORECASE)),
+            None,
+        )
+        total_col_x = right_header["x"] if right_header else int(img_w * 0.78)
+        break
+
+    if header_row is None or regimen_col_x is None:
+        return None
+
+    header_cy = header_row["cy"]
+    # 收集表頭下方的候選列（由上到下排序，並合併 chi_tra 與 chi_tra+eng 同一視覺列）
+    candidate_rows = [r for r in (rows_en or rows_zh) if r["cy"] > header_cy + 24 and r["cy"] < img_h * 0.88]
+    candidate_rows.sort(key=lambda r: r["cy"])
+
+    left_x1 = max(0, int(img_w * 0.08))
+    left_x2 = max(left_x1 + 100, regimen_col_x - 24)
+    mid_x1 = max(left_x2, regimen_col_x - 24)
+    mid_x2 = min(img_w, max(mid_x1 + 120, total_col_x - 8))
+
+    table_lines = []
+    for row in candidate_rows:
+        left_words = [w for w in row["words"] if left_x1 <= w["x"] < left_x2]
+        mid_words = [w for w in row["words"] if mid_x1 <= w["x"] < mid_x2]
+        if not left_words or not mid_words:
+            continue
+
+        left_text_raw = join_row_tokens(left_words)
+        mid_text_raw = join_row_tokens(mid_words)
+
+        has_med_hint = bool(
+            re.search(r"[A-Za-z]{4,}|[\u4e00-\u9fff]{2,}(?:錠|丸|散|膠囊|藥水|滴劑|藥膏|軟膏)", left_text_raw)
+        )
+        if not has_med_hint:
+            continue
+
+        cy = int(row["cy"])
+        half_h = max(26, min(36, int((row["bottom"] - row["top"]) * 0.85)))
+        y1 = max(0, cy - half_h)
+        y2 = min(img_h, cy + half_h)
+
+        name_crop = processed[y1:y2, left_x1:left_x2]
+        reg_crop = processed[y1:y2, mid_x1:mid_x2]
+
+        name_texts = [left_text_raw]
+        reg_texts = [mid_text_raw]
+
+        matching_zh = next((r for r in (rows_zh or []) if abs(r["cy"] - row["cy"]) <= 24), None)
+        if matching_zh:
+            zh_mid = join_row_tokens([w for w in matching_zh["words"] if mid_x1 <= w["x"] < mid_x2])
+            if zh_mid:
+                reg_texts.insert(0, zh_mid)
+
+        if name_crop.size > 0:
+            name_up = cv2.resize(name_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+            name_lang = "eng+chi_tra" if has_eng else "chi_tra"
+            cropped_name = pytesseract.image_to_string(name_up, lang=name_lang, config="--oem 1 --psm 7").strip()
+            if cropped_name:
+                name_texts.insert(0, cropped_name)
+
+        if reg_crop.size > 0:
+            reg_up = cv2.resize(reg_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+            cropped_reg_zh = pytesseract.image_to_string(reg_up, lang="chi_tra", config="--oem 1 --psm 7").strip()
+            if cropped_reg_zh:
+                reg_texts.insert(0, cropped_reg_zh)
+            if has_eng:
+                cropped_reg_en = pytesseract.image_to_string(reg_up, lang="chi_tra+eng", config="--oem 1 --psm 7").strip()
+                if cropped_reg_en:
+                    reg_texts.append(cropped_reg_en)
+
+        combined_reg = " ".join(reg_texts)
+        # 嚴格過濾適應症／副作用說明列（中間欄必須有服用方法、時段或每次數量特徵）
+        has_regimen_hint = bool(
+            re.search(
+                r"每日|每天|一日|三餐|每次|服用|版用|飯|早上|中午|晚上|睡前|\b(?:QID|TID|BID|QD|QHS|AC|PC)\b",
+                combined_reg,
+                re.IGNORECASE,
+            )
+        )
+        if not has_regimen_hint:
+            continue
+
+        table_lines.append((name_texts[0], combined_reg))
+
+    return table_lines or None
+
+
+def parse_prescription_text(text: str, table_rows=None):
     """以常見藥袋標籤、用量與頻次縮寫建立可人工確認的初稿。"""
     lines = [re.sub(r"\s+", " ", line).strip(" \t:：|") for line in text.splitlines()]
     lines = [line for line in lines if line]
@@ -144,21 +331,42 @@ def parse_prescription_text(text: str):
                 return match.group(1).strip()
         return ""
 
-    hospital = labeled_value(r"醫療院所|醫院名稱|診所名稱|院所|醫院|診所")
+    hospital = labeled_value(r"處方醫院|醫療院所|醫院名稱|診所名稱|院所|醫院|診所")
     diagnosis = labeled_value(r"診斷名稱|診斷|病名|疾病")
+    department = labeled_value(r"就醫科別|科別")
+    if hospital:
+        h_match = re.search(r"([\u4e00-\u9fff]{2,16}(?:醫院|診所|藥局))", hospital)
+        if h_match:
+            hospital = h_match.group(1)
     if not hospital:
-        hospital = next((line for line in lines if re.search(r"醫院|診所", line) and not re.search(r"(病人|姓名|地址)", line)), "")
+        for line in lines:
+            if re.search(r"(病人|姓名|地址)", line):
+                continue
+            h_match = re.search(r"([\u4e00-\u9fff]{2,16}(?:醫院|診所))", line)
+            if h_match:
+                hospital = h_match.group(1)
+                break
+    if department:
+        d_match = re.search(r"([\u4e00-\u9fff]{2,8})", department)
+        department = d_match.group(1) if d_match else ""
 
     frequency_patterns = [
-        (r"\bQID\b|(?:每天|每日|一日)\s*(?:四|4)次|4\s*次(?:/日|每日)?", ["morning", "noon", "evening", "bedtime"]),
-        (r"\bTID\b|(?:每天|每日|一日)\s*(?:三|3)次|3\s*次(?:/日|每日)?", ["morning", "noon", "evening"]),
-        (r"\bBID\b|(?:每天|每日|一日)\s*(?:兩|二|2)次|2\s*次(?:/日|每日)?", ["morning", "evening"]),
-        (r"\bQAM\b|\bQD\b|\bOD\b|(?:每天|每日|一日)\s*(?:一|1)次|1\s*次(?:/日|每日)?", ["morning"]),
+        (r"\bQID\b|(?:每天|每日|一日)\s*(?:四|4)\s*次|4\s*次(?:/日|每日)?", ["morning", "noon", "evening", "bedtime"]),
+        (r"\bTID\b|(?:每天|每日|一日)\s*(?:三|3)\s*[^\s]{0,1}|3\s*次(?:/日|每日)?|三餐", ["morning", "noon", "evening"]),
+        (r"\bBID\b|(?:每天|每日|一日)\s*(?:兩|二|2)\s*次|2\s*次(?:/日|每日)?", ["morning", "evening"]),
+        (r"\bQAM\b|\bQD\b|\bOD\b|(?:每天|每日|一日)\s*(?:一|1)\s*次|1\s*次(?:/日|每日)?", ["morning"]),
         (r"\bQPM\b", ["evening"]),
         (r"\bQHS\b|\bHS\b|睡前", ["bedtime"]),
     ]
 
+    def strip_side_column_noise(line):
+        # 藥袋右側常有「早上/中午/晚上/睡前」圖示欄，會被垂直線 | 或 「] 分隔，切掉避免污染該行時段
+        cleaned = re.split(r"\s*(?:\|「|「\]|\|\s*(?:早上|中午|由午|晚上|睡前))", line)[0]
+        return cleaned.strip()
+
     def find_periods(line):
+        target = strip_side_column_noise(line)
+        # 若有明確「每日早上一次」等複合敘述，優先尊重其明確時段
         explicit = []
         period_tokens = [
             ("morning", r"早上|早晨|早餐|早晚|\bQAM\b"),
@@ -167,28 +375,146 @@ def parse_prescription_text(text: str):
             ("bedtime", r"睡前|\bQHS\b|\bHS\b"),
         ]
         for period, pattern in period_tokens:
-            if re.search(pattern, line, re.IGNORECASE):
+            if re.search(pattern, target, re.IGNORECASE):
                 explicit.append(period)
         if explicit:
             return explicit, False
         for pattern, periods in frequency_patterns:
-            if re.search(pattern, line, re.IGNORECASE):
+            if re.search(pattern, target, re.IGNORECASE):
                 return periods, True
         return [""], False
 
     def clean_medication_name(line):
-        name = re.sub(r"^\s*(?:\d+[.、)）]|[-*])\s*", "", line)
-        name = re.sub(r"^(?:藥品名稱|藥物名稱|藥名|學名|原名|商品名|中文名|藥品|藥物)\s*[:：]?\s*", "", name)
+        name = strip_side_column_noise(line)
+        # 去掉右側欄位分隔線前的雜訊與開頭藥局碼，例如 燃(75)Yd6"、依 數| (45)S-b4、2 洋|
+        if "|" in name:
+            parts = [p.strip() for p in name.split("|") if p.strip()]
+            med_part = next((p for p in parts if re.search(r"[A-Za-z]{4,}|[\u4e00-\u9fff]{2,}(?:錠|丸|散|膠囊|藥水|滴劑|藥膏|軟膏)", p)), parts[0])
+            name = med_part
+        name = re.sub(r"^[^\u4e00-\u9fffA-Za-z(（]*", "", name)
+        name = re.sub(r"^[\u4e00-\u9fff\s]{0,3}[(（]\s*\d{1,3}\s*[)）]\s*[A-Za-z0-9_-]{1,6}[\"”']?\s*", "", name)
+        name = re.sub(r"^\s*(?:\d+[.、)）]|[-*])\s*", "", name)
+        name = re.sub(r"^(?:藥品名稱|樂品名稱|藥物名稱|藥名|學名|原名|商品名|中文名|藥品|藥物)\s*[:：]?\s*", "", name)
         name = re.sub(r"\bT\d{2,}\b", " ", name, flags=re.IGNORECASE)
         name = re.sub(r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|μg|g|ml|mL|IU|%)\b", " ", name, flags=re.IGNORECASE)
-        name = re.sub(r"\d+(?:\.\d+)?\s*(?:克|公克|顆|錠|粒|片|包|滴|次|毫升|毫克|#|tabs?|caps?)", " ", name, flags=re.IGNORECASE)
+        name = re.sub(r"\d+(?:\.\d+)?\s*(?:克|公克|顆|錠|粒|片|包|滴|個|次|毫升|毫克|#|tabs?|caps?)", " ", name, flags=re.IGNORECASE)
         name = re.sub(r"\b(?:QID|TID|BID|QAM|QPM|QHS|QD|OD|HS|AC|PC|PRN|PO|BIDAC|TIDPC)\b", " ", name, flags=re.IGNORECASE)
-        name = re.sub(r"(?:每天|每日|一日)\s*[一二兩三四五六七八九\d]+次", " ", name)
-        name = re.sub(r"飯前|餐前|飯後|餐後|睡前|早晚|早上|早晨|早餐|中午|午餐|晚上|晚餐|左眼|右眼|每次|局部使用|口服|外用|眼用|點眼|點耳", " ", name)
+        name = re.sub(r"(?:每天|每日|一日)\s*[^\s]{1,12}", " ", name)
+        name = re.sub(r"飯前|餐前|飯後|餐後|睡前|早晚|早上|早晨|早餐|中午|午餐|晚上|晚餐|左眼|右眼|每次(?:服用|版用)?|局部使用|口服|外用|眼用|點眼|點耳|服用|三餐", " ", name)
         name = re.sub(r"\d+\s*(?:天|日|週|星期)", " ", name)
-        name = re.sub(r"\b(?:tablet|capsule|tab|cap|oral|ointment|drops?)\b", " ", name, flags=re.IGNORECASE)
-        name = re.sub(r"\s+", " ", name).strip(" -_.,;:：/|()（）[]")
+        name = re.sub(r"\b(?:tablets?|capsules?|tab|cap|oral|ointment|drops?)\b", " ", name, flags=re.IGNORECASE)
+        # 若為純英文藥名行（如 REASON TABLETS / ACETAL TABLET / BACITRACIN NEOMYCIN），移除尾端殘留 OCR 中文雜訊
+        if re.search(r"[A-Za-z]{4,}", name) and not re.search(r"[\u4e00-\u9fff]{2,}(?:錠|丸|散|膠囊|藥水|滴劑|藥膏|軟膏)", name):
+            eng_tokens = re.findall(r"[A-Za-z][A-Za-z-]{2,}", name)
+            if eng_tokens:
+                name = " ".join(eng_tokens)
+        name = re.sub(r"\s+", " ", name).strip(" -_.,;:：/|()（）[]\"”'")
         return name
+
+    def extract_quantity_and_unit(regimen_str: str):
+        # 1. 標準「數字 + 單位」
+        amount_match = re.search(
+            r"(\d+(?:\.\d+)?)\s*(顆|錠|粒|片|包|滴|個|次|毫升|ml|mL|#|tabs?|caps?)",
+            regimen_str,
+            re.IGNORECASE,
+        )
+        if amount_match:
+            qty = float(amount_match.group(1))
+            raw_unit = amount_match.group(2).lower()
+            unit = {
+                "片": "錠", "tab": "錠", "tabs": "錠", "cap": "顆", "caps": "顆",
+                "ml": "毫升", "mL": "毫升", "#": "顆",
+            }.get(raw_unit, raw_unit)
+            return qty, unit
+
+        # 2. 點陣列印常見「每次服用 1H / 1KY / 1」或「每次 [個 / |粒」（1 被誤認為 [ | I l）
+        after_each = re.search(
+            r"(?:每次(?:服用|版用)?|服用)\s*([0-9]+(?:\.[0-9]+)?|[|\[\]Il工])\s*(顆|錠|粒|片|包|滴|個|次)?",
+            regimen_str,
+        )
+        if after_each:
+            raw_num = after_each.group(1)
+            unit = after_each.group(2) or ""
+            if raw_num in ("|", "[", "]", "I", "l", "工"):
+                return 1.0, unit or "顆"
+            val = float(raw_num)
+            if 0 < val <= 10:
+                return val, unit or "顆"
+
+        # 3. 常見於 chi_tra+eng 把「1粒」讀成「1H / 1KY」或欄位尾端獨立數字
+        tail_num = re.search(r"(?:^|\s)(\d+(?:\.\d+)?)(?:H|KY|h|ky)\b|(?:^|\s)(\d+(?:\.\d+)?)\s*$", regimen_str)
+        if tail_num:
+            val = float(tail_num.group(1) or tail_num.group(2))
+            if 0 < val <= 10:
+                unit_hint = re.search(r"(顆|錠|粒|片|包|滴|個)", regimen_str)
+                return val, (unit_hint.group(1) if unit_hint else "顆")
+
+        # 4. 單獨出現「[個 / |粒 / [粒」（點陣列印 1 常被辨識成 [ 或 |）
+        bracket_one = re.search(r"[|\[\]Il]\s*(顆|錠|粒|片|包|滴|個)", regimen_str)
+        if bracket_one:
+            return 1.0, bracket_one.group(1)
+
+        return None, ""
+
+    # 若 2D 座標已成功切出「左：藥品名稱 ｜ 中：服用方法與數量」表格，優先按由上到下、左到右精準解析
+    if table_rows:
+        medications = []
+        inferred_frequency = False
+        for raw_name_cell, raw_reg_cell in table_rows:
+            name = clean_medication_name(raw_name_cell)
+            if len(name) < 2 or re.fullmatch(r"[\d\W_]+", name):
+                continue
+
+            quantity, unit = extract_quantity_and_unit(raw_reg_cell)
+
+            if re.search(r"飯前|餐前|\bAC\b", raw_reg_cell, re.IGNORECASE):
+                timing = "before_meal"
+            elif re.search(r"飯後|餐後|\bPC\b", raw_reg_cell, re.IGNORECASE):
+                timing = "after_meal"
+            elif re.search(r"睡前|\bQHS\b|\bHS\b", raw_reg_cell, re.IGNORECASE):
+                timing = "bedtime"
+            elif re.search(r"\bPRN\b|需要時", raw_reg_cell, re.IGNORECASE):
+                timing = "as_needed"
+            else:
+                timing = "as_prescribed"
+
+            combined_hint = f"{raw_name_cell} {raw_reg_cell}"
+            if re.search(r"點眼|眼藥|eye|滴眼", combined_hint, re.IGNORECASE):
+                usage, form = "eye", "eye_drop"
+            elif re.search(r"點耳|耳藥|ear", combined_hint, re.IGNORECASE):
+                usage, form = "ear", "ointment"
+            elif re.search(r"外用|塗抹|藥膏|軟膏|ointment|BACITRACIN|NEOMYCIN", combined_hint, re.IGNORECASE):
+                usage, form = "topical", "ointment"
+            elif re.search(r"口服|服用|版用|\bPO\b|capsule|tablets?|膠囊|錠|粒|顆", combined_hint, re.IGNORECASE):
+                usage = "oral"
+                form = "capsule" if re.search(r"capsule|膠囊", combined_hint, re.IGNORECASE) else "round_tablet"
+            else:
+                usage, form = "as_prescribed", "round_tablet"
+
+            periods, inferred = find_periods(raw_reg_cell)
+            inferred_frequency = inferred_frequency or inferred
+            for period in dict.fromkeys(periods):
+                medications.append({
+                    "name": name,
+                    "period": period,
+                    "form": form,
+                    "quantity": quantity,
+                    "unit": unit,
+                    "timing": timing,
+                    "usage": usage,
+                })
+
+        if medications:
+            warnings = ["這是 OCR 初步辨識結果；請以原藥袋及醫師／藥師指示為準。"]
+            if any(not med["period"] for med in medications):
+                warnings.append("部分藥品未辨識出服用時段，請依原藥袋選擇時段。")
+            if inferred_frequency:
+                warnings.append("部分時段由每日頻次推估，請再次核對原藥袋。")
+            return {
+                "title": diagnosis or department or "",
+                "hospital": hospital,
+                "medications": medications,
+            }, warnings
 
     content_lines = []
     for line in lines:
@@ -201,7 +527,7 @@ def parse_prescription_text(text: str):
         content_lines.append(line)
 
     generic_name = ""
-    generic_label = re.compile(r"(?:藥名|學名|原名|Generic\s*Name|GenericName|Drug\s*Name)\s*[:：]?\s*(.*)$", re.IGNORECASE)
+    generic_label = re.compile(r"(?:藥品名稱|樂品名稱|藥物名稱|藥名|學名|原名|Generic\s*Name|GenericName|Drug\s*Name)\s*[:：]?\s*(.*)$", re.IGNORECASE)
     code_name = re.compile(r"\b[A-Z]\d{2,}\s+([A-Za-z][A-Za-z-]{3,})\b", re.IGNORECASE)
     for line in content_lines:
         match = code_name.search(line)
@@ -212,7 +538,7 @@ def parse_prescription_text(text: str):
         match = generic_label.search(line)
         if match and match.group(1).strip():
             candidate = clean_medication_name(match.group(1))
-            if re.search(r"[A-Za-z\u4e00-\u9fff]{3,}", candidate) and not re.search(
+            if re.search(r"[A-Za-z\u4e00-\u9fff]{2,}", candidate) and not re.search(
                 r"appearance|quantity|generic\s*name|drug\s*name|外觀|總量", candidate, re.IGNORECASE
             ):
                 generic_name = candidate
@@ -249,20 +575,27 @@ def parse_prescription_text(text: str):
     ]
     regimen_lines = [
         line for line in lines
-        if re.search(r"每天|每日|一日|QID|TID|BID|早晚|早上|晚上|飯前|飯後|每次", line, re.IGNORECASE)
+        if re.search(
+            r"用法用量|每天|每日|一日|QID|TID|BID|QD|QHS|早晚|早上|早餐|中午|午餐|晚上|晚餐|睡前|飯前|餐前|飯後|餐後|每次",
+            line,
+            re.IGNORECASE,
+        )
         and not re.search(r"注意事項|副作用|藥膏.*避免|可能", line)
     ]
 
-    if medication_name and form_lines and regimen_lines:
+    if medication_name and regimen_lines:
         form_text = " ".join(form_lines)
         regimen_text = " ".join(regimen_lines)
-        if re.search(r"眼用|點眼|眼藥|ophthalmic|\beye\b", form_text, re.IGNORECASE):
+        combined_form_hint = f"{form_text} {medication_name} {regimen_text}"
+        if re.search(r"眼用|點眼|眼藥|ophthalmic|\beye\b", combined_form_hint, re.IGNORECASE):
             usage, form = "eye", "eye_drop"
-        elif re.search(r"耳用|點耳|otic|\bear\b", form_text, re.IGNORECASE):
+        elif re.search(r"耳用|點耳|otic|\bear\b", combined_form_hint, re.IGNORECASE):
             usage, form = "ear", "ointment"
-        elif re.search(r"外用|局部|軟膏|軟齊|ointment", form_text + " " + regimen_text, re.IGNORECASE):
+        elif re.search(r"外用|局部|塗抹|軟膏|藥膏|軟齊|ointment", combined_form_hint, re.IGNORECASE):
             usage, form = "topical", "ointment"
-        elif re.search(r"口服|oral", form_text, re.IGNORECASE):
+        elif re.search(r"膠囊|capsule", combined_form_hint, re.IGNORECASE):
+            usage, form = "oral", "capsule"
+        elif re.search(r"口服|服用|吞服|oral|錠|粒|顆|片|丸|tablet", combined_form_hint, re.IGNORECASE):
             usage, form = "oral", "round_tablet"
         else:
             usage, form = "as_prescribed", "round_tablet"
@@ -308,37 +641,41 @@ def parse_prescription_text(text: str):
     medications = []
     inferred_frequency = False
     candidate_pattern = re.compile(
-        r"\b(?:\d+(?:\.\d+)?\s*(?:mg|mcg|μg|g|ml|mL)|QID|TID|BID|QAM|QPM|QHS|QD|OD|HS|PRN|AC|PC)\b"
-        r"|\d+(?:\.\d+)?\s*(?:顆|錠|粒|片|包|滴|次|毫升|#|tabs?|caps?)"
-        r"|飯前|餐前|飯後|餐後|口服|外用|點眼|點耳|藥膏|軟膏|膠囊|錠劑"
+        r"\b(?:\d+(?:\.\d+)?\s*(?:mg|mcg|μg|g|ml|mL)|QID|TID|BID|QAM|QPM|QHS|QD|OD|HS|PRN|AC|PC|TABLETS?|CAPSULES?)\b"
+        r"|\d+(?:\.\d+)?\s*(?:顆|錠|粒|片|包|滴|個|次|毫升|#|tabs?|caps?)"
+        r"|每日|每天|一日|三餐|每次|飯前|餐前|飯後|餐後|口服|外用|點眼|點耳|藥膏|軟膏|膠囊|錠劑"
         r"|藥品名稱|藥物名稱|藥名|學名|商品名|品牌名|Generic\s*Name|Brand\s*Name",
         re.IGNORECASE,
     )
 
     for line in lines:
-        if re.search(r"^(?:醫療院所|醫院|診所|診斷|病名|姓名|病歷|地址|電話|日期|領藥|總量|醫師|藥師)\s*[:：]", line):
+        if re.search(r"^(?:醫療院所|處方醫院|醫院|診所|診斷|病名|就醫科別|科別|姓名|病歷|地址|電話|日期|領藥|總量|醫師|藥師)\s*[:：]", line):
             continue
         if re.search(r"注意事項|副作用|避免|不可口服|Please verify|核對藥袋", line, re.IGNORECASE):
             continue
         if not candidate_pattern.search(line):
             continue
 
-        name = clean_medication_name(line)
+        core_line = strip_side_column_noise(line)
+        name = clean_medication_name(core_line)
         if len(name) < 2 or re.fullmatch(r"[\d\W_]+", name):
             continue
         has_name_label = re.search(
             r"藥品名稱|藥物名稱|藥名|學名|商品名|品牌名|Generic\s*Name|Brand\s*Name",
-            line,
+            core_line,
             re.IGNORECASE,
         )
         has_latin_name = re.search(r"[A-Za-z]{4,}", name)
         has_chinese_form_name = re.search(r"[\u4e00-\u9fff]{2,}(?:錠|丸|散|膠囊|藥水|滴劑|藥膏|軟膏|錠劑)", name)
         if not (has_name_label or has_latin_name or has_chinese_form_name):
             continue
+        # 排除表頭欄位或雜訊（如 Sex(M.F)、Quantity、Dispense Date）
+        if re.search(r"\b(?:Sex|Birthday|Quantity|Dispense|Morning|Noon|Night|Bedtime|Before|After|meals|Oral|External|Injection)\b", name, re.IGNORECASE):
+            continue
 
         amount_match = re.search(
-            r"(\d+(?:\.\d+)?)\s*(顆|錠|粒|片|包|滴|次|毫升|ml|mL|#|tabs?|caps?)",
-            line, re.IGNORECASE,
+            r"(\d+(?:\.\d+)?)\s*(顆|錠|粒|片|包|滴|個|次|毫升|ml|mL|#|tabs?|caps?)",
+            core_line, re.IGNORECASE,
         )
         quantity = float(amount_match.group(1)) if amount_match else None
         raw_unit = amount_match.group(2).lower() if amount_match else ""
@@ -347,32 +684,32 @@ def parse_prescription_text(text: str):
             "ml": "毫升", "mL": "毫升", "#": "顆",
         }.get(raw_unit, raw_unit)
 
-        if re.search(r"飯前|餐前|\bAC\b", line, re.IGNORECASE):
+        if re.search(r"飯前|餐前|\bAC\b", core_line, re.IGNORECASE):
             timing = "before_meal"
-        elif re.search(r"飯後|餐後|\bPC\b", line, re.IGNORECASE):
+        elif re.search(r"飯後|餐後|\bPC\b", core_line, re.IGNORECASE):
             timing = "after_meal"
-        elif re.search(r"睡前|\bQHS\b|\bHS\b", line, re.IGNORECASE):
+        elif re.search(r"睡前|\bQHS\b|\bHS\b", core_line, re.IGNORECASE):
             timing = "bedtime"
-        elif re.search(r"\bPRN\b|需要時", line, re.IGNORECASE):
+        elif re.search(r"\bPRN\b|需要時", core_line, re.IGNORECASE):
             timing = "as_needed"
         else:
             timing = "as_prescribed"
 
-        if re.search(r"點眼|眼藥|eye|滴眼", line, re.IGNORECASE):
+        if re.search(r"點眼|眼藥|eye|滴眼", core_line, re.IGNORECASE):
             usage, form = "eye", "eye_drop"
-        elif re.search(r"點耳|耳藥|ear", line, re.IGNORECASE):
+        elif re.search(r"點耳|耳藥|ear", core_line, re.IGNORECASE):
             usage, form = "ear", "ointment"
-        elif re.search(r"外用|塗抹|藥膏|ointment", line, re.IGNORECASE):
+        elif re.search(r"外用|塗抹|藥膏|ointment|BACITRACIN|NEOMYCIN", core_line, re.IGNORECASE):
             usage, form = "topical", "ointment"
-        elif re.search(r"口服|\bPO\b|capsule|膠囊", line, re.IGNORECASE):
+        elif re.search(r"口服|服用|版用|\bPO\b|capsule|tablets?|膠囊|錠|粒|顆", core_line, re.IGNORECASE):
             usage = "oral"
-            form = "capsule" if re.search(r"capsule|膠囊", line, re.IGNORECASE) else "round_tablet"
+            form = "capsule" if re.search(r"capsule|膠囊", core_line, re.IGNORECASE) else "round_tablet"
         else:
             usage, form = "as_prescribed", "round_tablet"
 
-        periods, inferred = find_periods(line)
+        periods, inferred = find_periods(core_line)
         inferred_frequency = inferred_frequency or inferred
-        for period in periods:
+        for period in dict.fromkeys(periods):
             medications.append({
                 "name": name,
                 "period": period,
@@ -383,6 +720,59 @@ def parse_prescription_text(text: str):
                 "usage": usage,
             })
 
+    # 多輪 OCR 模糊去重：合併不同 pass 造成的 1~2 字元 OCR 差異與雜訊重複項
+    def normalize_drug_key(drug_name: str) -> str:
+        return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", drug_name.lower())
+
+    def is_same_drug(key_a: str, key_b: str) -> bool:
+        if not key_a or not key_b:
+            return False
+        if key_a == key_b:
+            return True
+        shorter, longer = (key_a, key_b) if len(key_a) <= len(key_b) else (key_b, key_a)
+        if len(shorter) >= 4 and shorter in longer:
+            return True
+        return SequenceMatcher(None, key_a, key_b).ratio() >= 0.72
+
+    def med_quality_score(med: dict) -> tuple:
+        return (
+            1 if med["period"] else 0,
+            1 if med["quantity"] is not None else 0,
+            1 if med["timing"] != "as_prescribed" else 0,
+            1 if med["usage"] != "as_prescribed" else 0,
+            -len(med["name"]),  # 同品質時優先選較乾淨、沒有多餘雜訊的短藥名
+        )
+
+    # 先將所有項目依藥品相似度分群，每群選出最乾淨的代表藥名
+    groups = []  # list of {"key": str, "items": list[dict]}
+    for med in medications:
+        key = normalize_drug_key(med["name"])
+        matched_group = next((g for g in groups if is_same_drug(g["key"], key)), None)
+        if matched_group is None:
+            groups.append({"key": key, "items": [med]})
+        else:
+            matched_group["items"].append(med)
+
+    cleaned_medications = []
+    for group in groups:
+        items = group["items"]
+        has_any_period = any(item["period"] for item in items)
+        if has_any_period:
+            items = [item for item in items if item["period"]]
+
+        # 群組內挑出最乾淨的代表藥名（優先有明確時段且名稱較簡潔者）
+        canonical_name = max(items, key=med_quality_score)["name"]
+
+        by_period = {}
+        for item in items:
+            p = item["period"]
+            candidate = {**item, "name": canonical_name}
+            if p not in by_period or med_quality_score(candidate) > med_quality_score(by_period[p]):
+                by_period[p] = candidate
+        cleaned_medications.extend(by_period.values())
+
+    medications = cleaned_medications
+
     warnings = ["這是 OCR 初步辨識結果；請以原藥袋及醫師／藥師指示為準。"]
     if not medications:
         warnings.append("目前無法可靠辨識藥名與用法；請重新拍攝，或先由藥師協助確認。")
@@ -392,7 +782,7 @@ def parse_prescription_text(text: str):
         warnings.append("部分時段由每日頻次縮寫推估，請再次核對原藥袋。")
 
     return {
-        "title": diagnosis or "",
+        "title": diagnosis or department or "",
         "hospital": hospital,
         "medications": medications,
     }, warnings
@@ -421,6 +811,9 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/health":
+            self.send_json(200, {"status": "ok"})
+            return
         if parsed.path == "/api/tts":
             self.handle_tts(parsed.query)
             return
@@ -496,16 +889,24 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
                 })
                 return
 
+            has_eng = "eng" in available_languages
+            rows_zh = extract_spatial_rows(processed, lang="chi_tra", config="--oem 1 --psm 6")
+            rows_en = extract_spatial_rows(processed, lang="chi_tra+eng", config="--oem 1 --psm 6") if has_eng else []
+            table_rows = extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng=has_eng)
+
             recognition_passes = [
                 pytesseract.image_to_string(processed, lang="chi_tra", config="--oem 1 --psm 6"),
                 pytesseract.image_to_string(processed, lang="chi_tra", config="--oem 1 --psm 11"),
             ]
-            if "eng" in available_languages:
+            if has_eng:
+                recognition_passes.append(
+                    pytesseract.image_to_string(processed, lang="chi_tra+eng", config="--oem 1 --psm 6")
+                )
                 recognition_passes.append(
                     pytesseract.image_to_string(processed, lang="chi_tra+eng", config="--oem 1 --psm 11")
                 )
             raw_text = "\n".join(text.strip() for text in recognition_passes if text.strip())
-            prescription, warnings = parse_prescription_text(raw_text)
+            prescription, warnings = parse_prescription_text(raw_text, table_rows=table_rows)
             encoded_ok, processed_png = cv2.imencode(".png", processed)
             if not encoded_ok:
                 raise RuntimeError("無法建立前處理影像預覽。")

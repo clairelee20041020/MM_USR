@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: mm-usr-med-helper
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true

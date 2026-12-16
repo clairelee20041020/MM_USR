@@ -1,0 +1,7 @@
+.git/
+.pydeps/
+.venv/
+tts_cache/
+__pycache__/
+*.pyc
+壁報.png
