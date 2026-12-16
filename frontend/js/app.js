@@ -119,15 +119,65 @@
   }
 
   // ==================== Page 1: 藥袋 OCR 與自動生成藥單 ====================
+  /**
+   * 手機原圖常達 4000x3000（5~10 MB），上傳前先在前端縮放至長邊 1600px JPEG，
+   * 大幅縮短行動網路上傳時間，也避免免費雲端後端記憶體爆掉或點陣字顆粒過散。
+   */
+  async function compressImageForOCR(file, maxSide = 1600) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        let { width, height } = img;
+        const longest = Math.max(width, height);
+        if (longest > maxSide) {
+          const scale = maxSide / longest;
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              resolve(new File([blob], 'prescription.jpg', { type: 'image/jpeg' }));
+            } else {
+              resolve(file);
+            }
+          },
+          'image/jpeg',
+          0.88
+        );
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(file);
+      };
+      img.src = url;
+    });
+  }
+
   async function uploadPrescriptionToOCR(file) {
+    const compressedFile = await compressImageForOCR(file, 1600);
     const formData = new FormData();
-    formData.append('image', file);
+    formData.append('image', compressedFile);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 55000);
 
     try {
-      const response = await fetch('/api/ocr', { method: 'POST', body: formData });
+      const response = await fetch('/api/ocr', {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal
+      });
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
-        throw new Error('目前開啟的網址沒有 OCR 後端。請啟動本機伺服器，並使用 http://localhost:8765 開啟網頁。');
+        throw new Error('後端暫時未回應 JSON（可能正在喚醒中），請等 15 秒後再試一次。');
       }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || `OCR 服務回應 ${response.status}`);
@@ -168,10 +218,15 @@
       navigateTo('prescription-detail', { prescriptionId: prescription.id });
     } catch (error) {
       console.warn('藥袋 OCR 暫時無法使用：', error);
-      const message = error instanceof TypeError
-        ? '無法連到 OCR 後端。請先啟動本機伺服器，再用 http://localhost:8765 開啟網頁。'
-        : error.message;
-      showSnackbar(`辨識服務暫時無法使用：${message}`);
+      let message = error.message;
+      if (error.name === 'AbortError') {
+        message = '辨識逾時（雲端免費伺服器可能剛休眠喚醒或照片過複雜），請再點一次重試。';
+      } else if (error instanceof TypeError) {
+        message = '無法連到 OCR 後端，請確認網路連線後再試。';
+      }
+      showSnackbar(`辨識失敗：${message}`);
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

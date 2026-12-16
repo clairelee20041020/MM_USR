@@ -115,7 +115,7 @@ def rectify_prescription_page(image):
 
 
 def preprocess_prescription_image(image_bytes: bytes):
-    """校正藥袋紙面並強化對比與銳利度，讓點陣列印與小字藥袋也能清晰辨識。"""
+    """校正藥袋紙面並標準化至 1600px 最佳辨識解析度，兼顧雲端免費方案速度與點陣字清晰度。"""
     image_array = np.frombuffer(image_bytes, dtype=np.uint8)
     image = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
     if image is None:
@@ -123,28 +123,27 @@ def preprocess_prescription_image(image_bytes: bytes):
 
     height, width = image.shape[:2]
     longest_side = max(height, width)
-    if longest_side > 2800:
-        scale = 2800 / longest_side
+    if longest_side > 1800:
+        scale = 1800 / longest_side
         image = cv2.resize(image, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA)
 
     image = rectify_prescription_page(image)
 
-    # 手機拍攝或壓縮後的藥袋字體常偏小（10~14px），適度放大可大幅提升 Tesseract 辨識率
+    # 統一縮放到長邊約 1600px：兼顧小字清晰度、避免高解析點陣顆粒散開，並大幅加快雲端 OCR
     rect_h, rect_w = image.shape[:2]
     rect_longest = max(rect_h, rect_w)
-    if rect_longest < 2200:
-        up_scale = 2200.0 / rect_longest
-        image = cv2.resize(
-            image,
-            (int(rect_w * up_scale), int(rect_h * up_scale)),
-            interpolation=cv2.INTER_CUBIC,
-        )
+    if rect_longest > 1650:
+        scale = 1600.0 / rect_longest
+        image = cv2.resize(image, (int(rect_w * scale), int(rect_h * scale)), interpolation=cv2.INTER_AREA)
+    elif rect_longest < 1500:
+        up_scale = 1600.0 / rect_longest
+        image = cv2.resize(image, (int(rect_w * up_scale), int(rect_h * up_scale)), interpolation=cv2.INTER_CUBIC)
 
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     enhanced = clahe.apply(gray)
-    blurred = cv2.GaussianBlur(enhanced, (0, 0), 1.5)
-    return cv2.addWeighted(enhanced, 1.5, blurred, -0.5, 0)
+    blurred = cv2.GaussianBlur(enhanced, (0, 0), 1.2)
+    return cv2.addWeighted(enhanced, 1.4, blurred, -0.4, 0)
 
 
 def join_row_tokens(words):
@@ -232,7 +231,7 @@ def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: 
         header_row = row
         regimen_col_x = reg_word["x"]
         right_header = next(
-            (w for w in row["words"] if w["x"] > regimen_col_x + 180 and re.search(r"總量|數量|ot:|Qty|\|", w["text"], re.IGNORECASE)),
+            (w for w in row["words"] if w["x"] > regimen_col_x + int(img_w * 0.12) and re.search(r"總量|數量|ot:|Qty|\|", w["text"], re.IGNORECASE)),
             None,
         )
         total_col_x = right_header["x"] if right_header else int(img_w * 0.78)
@@ -242,14 +241,15 @@ def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: 
         return None
 
     header_cy = header_row["cy"]
-    # 收集表頭下方的候選列（由上到下排序，並合併 chi_tra 與 chi_tra+eng 同一視覺列）
-    candidate_rows = [r for r in (rows_en or rows_zh) if r["cy"] > header_cy + 24 and r["cy"] < img_h * 0.88]
+    row_gap = max(14, int(img_h * 0.012))
+    candidate_rows = [r for r in (rows_en or rows_zh) if r["cy"] > header_cy + row_gap and r["cy"] < img_h * 0.88]
     candidate_rows.sort(key=lambda r: r["cy"])
 
+    margin_x = max(14, int(img_w * 0.015))
     left_x1 = max(0, int(img_w * 0.08))
-    left_x2 = max(left_x1 + 100, regimen_col_x - 24)
-    mid_x1 = max(left_x2, regimen_col_x - 24)
-    mid_x2 = min(img_w, max(mid_x1 + 120, total_col_x - 8))
+    left_x2 = max(left_x1 + 80, regimen_col_x - margin_x)
+    mid_x1 = max(left_x2, regimen_col_x - margin_x)
+    mid_x2 = min(img_w, max(mid_x1 + 100, total_col_x - 6))
 
     table_lines = []
     for row in candidate_rows:
@@ -268,7 +268,7 @@ def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: 
             continue
 
         cy = int(row["cy"])
-        half_h = max(26, min(36, int((row["bottom"] - row["top"]) * 0.85)))
+        half_h = max(18, min(int(img_h * 0.024), int((row["bottom"] - row["top"]) * 0.9)))
         y1 = max(0, cy - half_h)
         y2 = min(img_h, cy + half_h)
 
@@ -278,7 +278,7 @@ def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: 
         name_texts = [left_text_raw]
         reg_texts = [mid_text_raw]
 
-        matching_zh = next((r for r in (rows_zh or []) if abs(r["cy"] - row["cy"]) <= 24), None)
+        matching_zh = next((r for r in (rows_zh or []) if abs(r["cy"] - row["cy"]) <= max(16, int(img_h * 0.014))), None)
         if matching_zh:
             zh_mid = join_row_tokens([w for w in matching_zh["words"] if mid_x1 <= w["x"] < mid_x2])
             if zh_mid:
@@ -293,13 +293,10 @@ def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: 
 
         if reg_crop.size > 0:
             reg_up = cv2.resize(reg_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-            cropped_reg_zh = pytesseract.image_to_string(reg_up, lang="chi_tra", config="--oem 1 --psm 7").strip()
-            if cropped_reg_zh:
-                reg_texts.insert(0, cropped_reg_zh)
-            if has_eng:
-                cropped_reg_en = pytesseract.image_to_string(reg_up, lang="chi_tra+eng", config="--oem 1 --psm 7").strip()
-                if cropped_reg_en:
-                    reg_texts.append(cropped_reg_en)
+            reg_lang = "chi_tra+eng" if has_eng else "chi_tra"
+            cropped_reg = pytesseract.image_to_string(reg_up, lang=reg_lang, config="--oem 1 --psm 7").strip()
+            if cropped_reg:
+                reg_texts.insert(0, cropped_reg)
 
         combined_reg = " ".join(reg_texts)
         # 嚴格過濾適應症／副作用說明列（中間欄必須有服用方法、時段或每次數量特徵）
@@ -894,27 +891,22 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
             rows_en = extract_spatial_rows(processed, lang="chi_tra+eng", config="--oem 1 --psm 6") if has_eng else []
             table_rows = extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng=has_eng)
 
-            recognition_passes = [
-                pytesseract.image_to_string(processed, lang="chi_tra", config="--oem 1 --psm 6"),
-                pytesseract.image_to_string(processed, lang="chi_tra", config="--oem 1 --psm 11"),
-            ]
-            if has_eng:
-                recognition_passes.append(
-                    pytesseract.image_to_string(processed, lang="chi_tra+eng", config="--oem 1 --psm 6")
-                )
-                recognition_passes.append(
-                    pytesseract.image_to_string(processed, lang="chi_tra+eng", config="--oem 1 --psm 11")
-                )
-            raw_text = "\n".join(text.strip() for text in recognition_passes if text.strip())
+            # 直接複用 2D 空間讀取的文字，避免重複跑 4 次全頁 Tesseract 導致免費雲端逾時
+            raw_lines = [r["text"] for r in rows_zh] + [r["text"] for r in rows_en]
+            raw_text = "\n".join(line for line in raw_lines if line.strip())
             prescription, warnings = parse_prescription_text(raw_text, table_rows=table_rows)
-            encoded_ok, processed_png = cv2.imencode(".png", processed)
-            if not encoded_ok:
-                raise RuntimeError("無法建立前處理影像預覽。")
+
+            # 若初次辨識未抓到藥品，再補跑一次稀疏排版（psm 11）救援
+            if not prescription.get("medications"):
+                fallback_lang = "chi_tra+eng" if has_eng else "chi_tra"
+                sparse_text = pytesseract.image_to_string(processed, lang=fallback_lang, config="--oem 1 --psm 11")
+                if sparse_text.strip():
+                    raw_text = f"{raw_text}\n{sparse_text.strip()}"
+                    prescription, warnings = parse_prescription_text(raw_text, table_rows=None)
 
             self.send_json(200, {
                 "status": "ok",
                 "rawText": raw_text,
-                "processedImage": base64.b64encode(processed_png.tobytes()).decode("ascii"),
                 "prescription": prescription,
                 "warnings": warnings,
             })
