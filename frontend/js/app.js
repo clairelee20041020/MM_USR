@@ -918,6 +918,61 @@
     return escapeHtml(str).replace(/"/g, '&quot;');
   }
 
+  // ==================== LIFF & URL 參數直達分頁 ====================
+  const LIFF_ID = '2013162437-13wjJG85';
+
+  const PAGE_ALIAS_MAP = {
+    upload: 'home',
+    home: 'home',
+    list: 'prescriptions',
+    prescriptions: 'prescriptions',
+    appointments: 'followup',
+    followup: 'followup',
+    allergies: 'allergies',
+    family: 'family-history',
+    'family-history': 'family-history',
+    reminders: 'med-reminders',
+    'med-reminders': 'med-reminders'
+  };
+
+  function resolveInitialPageFromUrl() {
+    const searchParams = new URLSearchParams(window.location.search);
+    let rawPage = searchParams.get('page');
+
+    // LINE LIFF 登入跳轉時，參數可能會被包在 liff.state（例：?liff.state=%3Fpage%3Dlist）
+    if (!rawPage) {
+      const liffState = searchParams.get('liff.state');
+      if (liffState) {
+        const cleaned = liffState.replace(/^\/+/, '');
+        const queryPart = cleaned.includes('?') ? cleaned.slice(cleaned.indexOf('?') + 1) : cleaned;
+        const stateParams = new URLSearchParams(queryPart);
+        rawPage = stateParams.get('page') || cleaned.replace(/^\?/, '');
+      }
+    }
+
+    if (!rawPage && window.location.hash) {
+      rawPage = window.location.hash.replace(/^#\/?/, '');
+    }
+
+    if (!rawPage) return 'home';
+    const normalized = rawPage.trim().toLowerCase();
+    return PAGE_ALIAS_MAP[normalized] || 'home';
+  }
+
+  async function initLiffSafely() {
+    if (typeof window.liff === 'undefined') return;
+    try {
+      await window.liff.init({ liffId: LIFF_ID });
+      // liff.init 完成後網址可能從 ?liff.state=... 展開成 ?page=...，再檢查一次確保直達目標頁
+      const targetPage = resolveInitialPageFromUrl();
+      if (targetPage && targetPage !== state.currentPage) {
+        navigateTo(targetPage);
+      }
+    } catch (err) {
+      console.info('目前不在 LINE LIFF 環境或初始化略過：', err);
+    }
+  }
+
   // ==================== Init ====================
   document.addEventListener('DOMContentLoaded', () => {
     initNavigation();
@@ -927,6 +982,9 @@
     initFamilyHistoryEvents();
     initMedRemindersEvents();
     initFollowupEvents();
-    navigateTo('home');
+
+    const initialPage = resolveInitialPageFromUrl();
+    navigateTo(initialPage);
+    initLiffSafely();
   });
 })();
