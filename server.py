@@ -285,8 +285,13 @@ def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: 
                 reg_texts.insert(0, zh_mid)
 
         if name_crop.size > 0:
-            name_up = cv2.resize(name_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-            name_lang = "eng+chi_tra" if has_eng else "chi_tra"
+            is_latin_dominant = (
+                bool(re.search(r"[A-Za-z]{4,}", left_text_raw))
+                and not re.search(r"[\u4e00-\u9fff]{2,}(?:錠|丸|散|膠囊|藥水|滴劑|藥膏|軟膏)", left_text_raw)
+            )
+            scale_f = 2.0 if is_latin_dominant else 1.5
+            name_up = cv2.resize(name_crop, None, fx=scale_f, fy=scale_f, interpolation=cv2.INTER_CUBIC)
+            name_lang = "eng" if (has_eng and is_latin_dominant) else ("eng+chi_tra" if has_eng else "chi_tra")
             cropped_name = pytesseract.image_to_string(name_up, lang=name_lang, config="--oem 1 --psm 7").strip()
             if cropped_name:
                 name_texts.insert(0, cropped_name)
@@ -296,7 +301,17 @@ def extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng: 
             reg_lang = "chi_tra+eng" if has_eng else "chi_tra"
             cropped_reg = pytesseract.image_to_string(reg_up, lang=reg_lang, config="--oem 1 --psm 7").strip()
             if cropped_reg:
-                reg_texts.insert(0, cropped_reg)
+                reg_texts.append(cropped_reg)
+
+            # 通用每次劑量補強：表格中欄最右側通常是每次數量（如 1 粒、2 顆），以純 eng 單行再讀一次避免與前面中文字黏連
+            if has_eng and not re.search(r"\d+(?:\.\d+)?\s*(?:顆|錠|粒|片|包|滴|個|次)", " ".join(reg_texts)):
+                rc_w = reg_crop.shape[1]
+                tail_crop = reg_crop[:, int(rc_w * 0.70):]
+                if tail_crop.size > 0:
+                    tail_up = cv2.resize(tail_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                    tail_en = pytesseract.image_to_string(tail_up, lang="eng", config="--oem 1 --psm 7").strip()
+                    if tail_en:
+                        reg_texts.append(f"__QTY_TAIL__ {tail_en}")
 
         combined_reg = " ".join(reg_texts)
         # 嚴格過濾適應症／副作用說明列（中間欄必須有服用方法、時段或每次數量特徵）
@@ -344,7 +359,10 @@ def parse_prescription_text(text: str, table_rows=None):
                 hospital = h_match.group(1)
                 break
     if department:
-        d_match = re.search(r"([\u4e00-\u9fff]{2,8})", department)
+        # 通用收斂為台灣常見「XX科」（如 外科、心臟內科、耳鼻喉科），避免吃進同行右側雜訊字
+        d_match = re.search(r"([\u4e00-\u9fff]{1,5}科)", department)
+        if not d_match:
+            d_match = re.match(r"([\u4e00-\u9fff]{2,6})", department.strip())
         department = d_match.group(1) if d_match else ""
 
     frequency_patterns = [
@@ -438,7 +456,17 @@ def parse_prescription_text(text: str, table_rows=None):
             if 0 < val <= 10:
                 return val, unit or "顆"
 
-        # 3. 常見於 chi_tra+eng 把「1粒」讀成「1H / 1KY」或欄位尾端獨立數字
+        # 3. 通用尾端純英文數字補強（來自 __QTY_TAIL__ 或中欄尾端 1H / 1KY / 單獨數字）
+        qty_tail_match = re.search(r"__QTY_TAIL__\s*(.+)$", regimen_str)
+        if qty_tail_match:
+            tail_str = qty_tail_match.group(1)
+            num_in_tail = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?![0-9.])", tail_str)
+            if num_in_tail:
+                val = float(num_in_tail.group(1))
+                if 0.25 <= val <= 10:
+                    unit_hint = re.search(r"(顆|錠|粒|片|包|滴|個)", regimen_str)
+                    return val, (unit_hint.group(1) if unit_hint else "顆")
+
         tail_num = re.search(r"(?:^|\s)(\d+(?:\.\d+)?)(?:H|KY|h|ky)\b|(?:^|\s)(\d+(?:\.\d+)?)\s*$", regimen_str)
         if tail_num:
             val = float(tail_num.group(1) or tail_num.group(2))
@@ -476,13 +504,16 @@ def parse_prescription_text(text: str, table_rows=None):
                 timing = "as_prescribed"
 
             combined_hint = f"{raw_name_cell} {raw_reg_cell}"
+            has_oral_cue = bool(re.search(r"口服|服用|版用|\bPO\b|capsule|tablets?|膠囊|錠|粒|顆", combined_hint, re.IGNORECASE))
             if re.search(r"點眼|眼藥|eye|滴眼", combined_hint, re.IGNORECASE):
                 usage, form = "eye", "eye_drop"
             elif re.search(r"點耳|耳藥|ear", combined_hint, re.IGNORECASE):
                 usage, form = "ear", "ointment"
-            elif re.search(r"外用|塗抹|藥膏|軟膏|ointment|BACITRACIN|NEOMYCIN", combined_hint, re.IGNORECASE):
+            elif re.search(r"外用|塗抹|擦|藥膏|軟膏|乳膏|凝膠|ointment|cream|gel|條|支", combined_hint, re.IGNORECASE):
                 usage, form = "topical", "ointment"
-            elif re.search(r"口服|服用|版用|\bPO\b|capsule|tablets?|膠囊|錠|粒|顆", combined_hint, re.IGNORECASE):
+            elif unit == "個" and not has_oral_cue:
+                usage, form = "topical", "ointment"
+            elif has_oral_cue:
                 usage = "oral"
                 form = "capsule" if re.search(r"capsule|膠囊", combined_hint, re.IGNORECASE) else "round_tablet"
             else:
@@ -696,7 +727,7 @@ def parse_prescription_text(text: str, table_rows=None):
             usage, form = "eye", "eye_drop"
         elif re.search(r"點耳|耳藥|ear", core_line, re.IGNORECASE):
             usage, form = "ear", "ointment"
-        elif re.search(r"外用|塗抹|藥膏|ointment|BACITRACIN|NEOMYCIN", core_line, re.IGNORECASE):
+        elif re.search(r"外用|塗抹|擦|藥膏|軟膏|乳膏|凝膠|ointment|cream|gel", core_line, re.IGNORECASE):
             usage, form = "topical", "ointment"
         elif re.search(r"口服|服用|版用|\bPO\b|capsule|tablets?|膠囊|錠|粒|顆", core_line, re.IGNORECASE):
             usage = "oral"
