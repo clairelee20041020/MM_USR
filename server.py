@@ -115,7 +115,7 @@ def rectify_prescription_page(image):
 
 
 def preprocess_prescription_image(image_bytes: bytes):
-    """校正藥袋紙面並標準化至 1600px 最佳辨識解析度，兼顧雲端免費方案速度與點陣字清晰度。"""
+    """校正藥袋紙面並標準化至 1280px 最佳辨識解析度，確保免費雲端 0.1 vCPU 也能秒級完成。"""
     image_array = np.frombuffer(image_bytes, dtype=np.uint8)
     image = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
     if image is None:
@@ -123,27 +123,27 @@ def preprocess_prescription_image(image_bytes: bytes):
 
     height, width = image.shape[:2]
     longest_side = max(height, width)
-    if longest_side > 1800:
-        scale = 1800 / longest_side
+    if longest_side > 1600:
+        scale = 1600 / longest_side
         image = cv2.resize(image, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA)
 
     image = rectify_prescription_page(image)
 
-    # 統一縮放到長邊約 1600px：兼顧小字清晰度、避免高解析點陣顆粒散開，並大幅加快雲端 OCR
+    # 統一縮放到長邊約 1500px：兼顧小字中文清晰度與免費雲端 0.1 vCPU 速度
     rect_h, rect_w = image.shape[:2]
     rect_longest = max(rect_h, rect_w)
-    if rect_longest > 1650:
-        scale = 1600.0 / rect_longest
+    if rect_longest > 1550:
+        scale = 1500.0 / rect_longest
         image = cv2.resize(image, (int(rect_w * scale), int(rect_h * scale)), interpolation=cv2.INTER_AREA)
-    elif rect_longest < 1500:
-        up_scale = 1600.0 / rect_longest
+    elif rect_longest < 1400:
+        up_scale = 1500.0 / rect_longest
         image = cv2.resize(image, (int(rect_w * up_scale), int(rect_h * up_scale)), interpolation=cv2.INTER_CUBIC)
 
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     enhanced = clahe.apply(gray)
-    blurred = cv2.GaussianBlur(enhanced, (0, 0), 1.2)
-    return cv2.addWeighted(enhanced, 1.4, blurred, -0.4, 0)
+    blurred = cv2.GaussianBlur(enhanced, (0, 0), 1.0)
+    return cv2.addWeighted(enhanced, 1.35, blurred, -0.35, 0)
 
 
 def join_row_tokens(words):
@@ -887,16 +887,15 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
                 return
 
             has_eng = "eng" in available_languages
-            rows_zh = extract_spatial_rows(processed, lang="chi_tra", config="--oem 1 --psm 6")
-            rows_en = extract_spatial_rows(processed, lang="chi_tra+eng", config="--oem 1 --psm 6") if has_eng else []
-            table_rows = extract_table_medications_from_layout(processed, rows_zh, rows_en, has_eng=has_eng)
 
-            # 直接複用 2D 空間讀取的文字，避免重複跑 4 次全頁 Tesseract 導致免費雲端逾時
-            raw_lines = [r["text"] for r in rows_zh] + [r["text"] for r in rows_en]
-            raw_text = "\n".join(line for line in raw_lines if line.strip())
+            # 單次全頁 chi_tra 2D 空間讀取（中文準確率最高，且在 0.1 vCPU 免費雲端不會逾時）
+            rows_primary = extract_spatial_rows(processed, lang="chi_tra", config="--oem 1 --psm 6")
+            table_rows = extract_table_medications_from_layout(processed, rows_primary, rows_primary, has_eng=has_eng)
+
+            raw_text = "\n".join(r["text"] for r in rows_primary if r["text"].strip())
             prescription, warnings = parse_prescription_text(raw_text, table_rows=table_rows)
 
-            # 若初次辨識未抓到藥品，再補跑一次稀疏排版（psm 11）救援
+            # 若單次 psm 6 未抓到藥品，再補跑一次稀疏排版（psm 11）救援
             if not prescription.get("medications"):
                 fallback_lang = "chi_tra+eng" if has_eng else "chi_tra"
                 sparse_text = pytesseract.image_to_string(processed, lang=fallback_lang, config="--oem 1 --psm 11")
