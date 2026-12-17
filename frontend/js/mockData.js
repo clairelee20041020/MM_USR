@@ -16,7 +16,7 @@
  *           form: 'oval_tablet' | 'capsule' | 'round_tablet' | 'eye_drop' | 'ointment',
  *           quantity: number,
  *           unit: '顆' | '滴' | '次',
- *           timing: 'before_meal' | 'after_meal' | 'anytime' | 'bedtime',
+ *           timing: 'before_meal' | 'after_meal' | 'with_meal' | 'anytime' | 'bedtime',
  *           usage: 'oral' | 'eye' | 'ear' | 'topical'
  *         }
  *       ]

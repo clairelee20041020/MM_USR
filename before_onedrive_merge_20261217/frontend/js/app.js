@@ -1,0 +1,1083 @@
+/**
+ * 用藥小幫手 — 前端互動主程式
+ */
+
+(() => {
+  const Data = window.MedHelperData;
+  const CanvasCard = window.MedCanvasCard;
+
+  function deepClone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function normalizeMedicationQuantity(value) {
+    if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null;
+    if (value === null || value === undefined || value === '') return null;
+
+    const raw = String(value).normalize('NFKC').replace(/\s+/g, '');
+    const parseNumber = (token) => {
+      if (!token) return null;
+      if (token === '半') return 0.5;
+      if (/^\d+\/\d+$/.test(token)) {
+        const [numerator, denominator] = token.split('/').map(Number);
+        return denominator ? numerator / denominator : null;
+      }
+      const chinese = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+      if (Object.prototype.hasOwnProperty.call(chinese, token)) return chinese[token];
+      const number = Number(token);
+      return Number.isFinite(number) && number > 0 ? number : null;
+    };
+
+    const numberPattern = '(?:\\d+\\/\\d+|\\d+(?:\\.\\d+)?|半|一|二|兩|三|四|五|六|七|八|九|十)';
+    const afterEach = raw.match(new RegExp(`(?:每次|每回)(?:服用|使用)?(${numberPattern})`));
+    if (afterEach) return parseNumber(afterEach[1]);
+    if (raw.includes('適量')) {
+      const printedCount = raw.match(new RegExp(`(${numberPattern})(?=適量)`));
+      return printedCount ? (parseNumber(printedCount[1]) || 1) : 1;
+    }
+
+    const doseAmount = raw.match(new RegExp(`(${numberPattern})(?=(?:顆|錠|粒|片|包|滴|噴|吸|個|支|條|瓶|毫升|ml|mL|mg|tabs?|caps?)|$)`, 'i'));
+    return doseAmount ? parseNumber(doseAmount[1]) : null;
+  }
+
+  function normalizeMedicationTiming(timing, usage) {
+    if (timing === 'as_prescribed' && ['eye', 'ear', 'topical'].includes(usage)) return 'anytime';
+    return timing || 'as_prescribed';
+  }
+
+  // ==================== App State ====================
+  const state = {
+    currentPage: 'home',
+    selectedPrescriptionId: null,
+    selectedUploadFile: null,
+    selectedUploadUrl: null,
+    allergiesData: deepClone(Data.getAllergies()),
+    familyData: deepClone(Data.getFamilyHistory()),
+    medReminders: deepClone(Data.getMedReminders()),
+    followups: deepClone(Data.getFollowups()),
+    calendarYear: new Date().getFullYear(),
+    calendarMonth: new Date().getMonth(), // 0-indexed
+    selectedCalendarDate: null,
+    suppressDayClickUntil: 0
+  };
+
+  // ==================== Toast / Snackbar ====================
+  let snackbarTimer = null;
+  function showSnackbar(message) {
+    const el = document.getElementById('snackbar');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.add('show');
+    clearTimeout(snackbarTimer);
+    snackbarTimer = setTimeout(() => {
+      el.classList.remove('show');
+    }, 2800);
+  }
+
+  // ==================== SPA Navigation ====================
+  function navigateTo(pageName, params = {}) {
+    CanvasCard.stopSpeech();
+
+    state.currentPage = pageName;
+    if (params.prescriptionId) {
+      state.selectedPrescriptionId = params.prescriptionId;
+    }
+
+    document.querySelectorAll('.page-view').forEach((view) => {
+      view.classList.toggle('active', view.dataset.page === pageName);
+    });
+
+    // Update Top App Bar label
+    const navLabel = document.getElementById('navBackLabel');
+    const navIcon = document.getElementById('navBackIcon');
+    if (pageName === 'prescription-detail') {
+      navLabel.textContent = '我的藥單';
+      navIcon.textContent = 'menu_book';
+    } else {
+      navLabel.textContent = '首頁';
+      navIcon.textContent = 'menu_book';
+    }
+
+    // Page-specific renders (永遠重新從已儲存的資料載入，確保未按下「儲存」的修改不會殘留)
+    if (pageName === 'prescriptions') {
+      renderPrescriptionsGrid();
+    } else if (pageName === 'prescription-detail') {
+      renderPrescriptionDetail(state.selectedPrescriptionId);
+    } else if (pageName === 'allergies') {
+      state.allergiesData = deepClone(Data.getAllergies());
+      renderAllergiesForm();
+    } else if (pageName === 'family-history') {
+      state.familyData = deepClone(Data.getFamilyHistory());
+      renderFamilyHistoryForm();
+    } else if (pageName === 'med-reminders') {
+      state.medReminders = deepClone(Data.getMedReminders());
+      renderMedRemindersPage();
+    } else if (pageName === 'followup') {
+      const now = new Date();
+      state.followups = deepClone(Data.getFollowups());
+      state.calendarYear = now.getFullYear();
+      state.calendarMonth = now.getMonth();
+      state.selectedCalendarDate = null;
+      populateFollowupPrescriptionOptions();
+      resetFollowupDateWheels(now);
+      setFollowupFormOpen(false);
+      renderCalendar();
+    }
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function initNavigation() {
+    document.getElementById('navBackBtn').addEventListener('click', () => {
+      if (state.currentPage === 'prescription-detail') {
+        navigateTo('prescriptions');
+      } else if (state.currentPage !== 'home') {
+        navigateTo('home');
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    document.querySelectorAll('[data-navigate]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        navigateTo(btn.dataset.navigate);
+      });
+    });
+
+    // TTS stop buttons
+    document.getElementById('ttsBannerStopBtn').addEventListener('click', () => {
+      CanvasCard.stopSpeech();
+    });
+    document.getElementById('stopAllSpeechBtn').addEventListener('click', () => {
+      CanvasCard.stopSpeech();
+    });
+  }
+
+  // ==================== Page 1: 藥袋 OCR 與自動生成藥單 ====================
+  /**
+   * 手機原圖常達 4000x3000（5~10 MB），上傳前先在前端縮放至長邊 1600px JPEG，
+   * 大幅縮短行動網路上傳時間，也避免免費雲端後端記憶體爆掉或點陣字顆粒過散。
+   */
+  async function compressImageForOCR(file, maxSide = 1600) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        let { width, height } = img;
+        const longest = Math.max(width, height);
+        if (longest > maxSide) {
+          const scale = maxSide / longest;
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              resolve(new File([blob], 'prescription.jpg', { type: 'image/jpeg' }));
+            } else {
+              resolve(file);
+            }
+          },
+          'image/jpeg',
+          0.88
+        );
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(file);
+      };
+      img.src = url;
+    });
+  }
+
+  async function uploadPrescriptionToOCR(file) {
+    const compressedFile = await compressImageForOCR(file, 1600);
+    const formData = new FormData();
+    formData.append('image', compressedFile);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 55000);
+
+    try {
+      const response = await fetch('/api/ocr', {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal
+      });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('後端暫時未回應 JSON（可能正在喚醒中），請等 15 秒後再試一次。');
+      }
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `OCR 服務回應 ${response.status}`);
+
+      const parsed = result.prescription || {};
+      const medications = Array.isArray(parsed.medications) ? parsed.medications : [];
+      if (!medications.length) {
+        showSnackbar('目前無法可靠辨識藥名與用法；請重新拍攝，或先由藥師協助確認。');
+        return;
+      }
+
+      const periodLabels = {
+        morning: '早上', noon: '中午', evening: '晚上', bedtime: '睡前', pending: '時段待辨識'
+      };
+      const periodOrder = ['morning', 'noon', 'evening', 'bedtime', 'pending'];
+      const schedules = periodOrder.map((period) => ({
+        period,
+        periodLabel: periodLabels[period],
+        medications: medications.filter((med) => (periodLabels[med.period] ? med.period : 'pending') === period).map((med) => {
+          const usage = med.usage || 'as_prescribed';
+          return {
+            name: med.name || '藥名待辨識',
+            form: med.form || 'unknown',
+            quantity: normalizeMedicationQuantity(med.quantity),
+            unit: med.unit || '',
+            timing: normalizeMedicationTiming(med.timing, usage),
+            usage
+          };
+        })
+      })).filter((schedule) => schedule.medications.length);
+
+      const prescription = {
+        id: `rx-upload-${Date.now()}`,
+        title: parsed.title || '新藥單',
+        hospital: parsed.hospital || '',
+        schedules,
+        ocrWarnings: Array.isArray(result.warnings) ? result.warnings : []
+      };
+      Data.addPrescription(prescription);
+      state.selectedPrescriptionId = prescription.id;
+      navigateTo('prescription-detail', { prescriptionId: prescription.id });
+    } catch (error) {
+      console.warn('藥袋 OCR 暫時無法使用：', error);
+      let message = error.message;
+      if (error.name === 'AbortError') {
+        message = '辨識逾時（雲端免費伺服器可能剛休眠喚醒或照片過複雜），請再點一次重試。';
+      } else if (error instanceof TypeError) {
+        message = '無法連到 OCR 後端，請確認網路連線後再試。';
+      }
+      showSnackbar(`辨識失敗：${message}`);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  function initUploadCard() {
+    const uploadCard = document.getElementById('uploadCard');
+    const fileInput = document.getElementById('prescriptionFileInput');
+    const emptyState = document.getElementById('uploadEmptyState');
+    const previewState = document.getElementById('uploadPreviewState');
+    const previewImg = document.getElementById('uploadPreviewImg');
+    const fileNameEl = document.getElementById('uploadFileName');
+    const reselectBtn = document.getElementById('reselectImageBtn');
+    const submitOcrBtn = document.getElementById('submitOcrBtn');
+
+    function triggerPicker() {
+      fileInput.click();
+    }
+
+    uploadCard.addEventListener('click', (e) => {
+      if (!uploadCard.classList.contains('has-preview')) {
+        triggerPicker();
+      }
+    });
+
+    uploadCard.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !uploadCard.classList.contains('has-preview')) {
+        e.preventDefault();
+        triggerPicker();
+      }
+    });
+
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+
+      state.selectedUploadFile = file;
+      if (state.selectedUploadUrl) URL.revokeObjectURL(state.selectedUploadUrl);
+      state.selectedUploadUrl = URL.createObjectURL(file);
+      previewImg.src = state.selectedUploadUrl;
+      fileNameEl.textContent = file.name;
+
+      emptyState.classList.add('hidden');
+      previewState.classList.remove('hidden');
+      uploadCard.classList.add('has-preview');
+    });
+
+    reselectBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fileInput.value = '';
+      triggerPicker();
+    });
+
+    submitOcrBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!state.selectedUploadFile) return;
+      submitOcrBtn.disabled = true;
+      submitOcrBtn.querySelector('span:last-child').textContent = '影像辨識中…';
+      try {
+        await uploadPrescriptionToOCR(state.selectedUploadFile);
+      } finally {
+        submitOcrBtn.disabled = false;
+        submitOcrBtn.querySelector('span:last-child').textContent = '送出辨識';
+      }
+    });
+  }
+
+  // ==================== Page 2: 我的藥單 ====================
+  function renderPrescriptionsGrid() {
+    const grid = document.getElementById('prescriptionsGrid');
+    grid.innerHTML = '';
+
+    const prescriptions = Data.getPrescriptions();
+    if (!prescriptions.length) {
+      const emptyState = document.createElement('p');
+      emptyState.className = 'prescriptions-empty-state';
+      emptyState.textContent = '目前沒有藥單紀錄。可回到首頁上傳藥袋，建立新的小藥單。';
+      grid.appendChild(emptyState);
+      return;
+    }
+
+    prescriptions.forEach((rx) => {
+      const card = document.createElement('article');
+      card.className = 'prescription-thumb-card';
+
+      const openButton = document.createElement('button');
+      openButton.type = 'button';
+      openButton.className = 'prescription-thumb-open';
+      openButton.setAttribute('aria-label', `查看${rx.title}藥單`);
+
+      const canvasWrap = document.createElement('div');
+      canvasWrap.className = 'thumb-canvas-wrap';
+      canvasWrap.appendChild(CanvasCard.createThumbnailCanvas(rx));
+
+      const title = document.createElement('span');
+      title.className = 'thumb-title';
+      title.textContent = rx.title;
+
+      openButton.appendChild(canvasWrap);
+      openButton.appendChild(title);
+      openButton.addEventListener('click', () => {
+        navigateTo('prescription-detail', { prescriptionId: rx.id });
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'prescription-thumb-actions';
+
+      const deleteButton = document.createElement('button');
+      deleteButton.type = 'button';
+      deleteButton.className = 'prescription-delete-btn';
+      deleteButton.setAttribute('aria-label', `刪除「${rx.title}」藥單`);
+      deleteButton.title = `刪除「${rx.title}」藥單`;
+      deleteButton.innerHTML = '<span class="material-symbols-rounded" aria-hidden="true">delete</span>';
+      deleteButton.addEventListener('click', () => {
+        const confirmed = window.confirm(`確定刪除「${rx.title}」嗎？刪除後將無法復原。`);
+        if (!confirmed) return;
+
+        if (!Data.deletePrescription(rx.id)) {
+          showSnackbar('找不到這份藥單，請重新整理清單。');
+          renderPrescriptionsGrid();
+          return;
+        }
+
+        renderPrescriptionsGrid();
+        showSnackbar(`已刪除「${rx.title}」藥單`);
+      });
+
+      actions.appendChild(deleteButton);
+      card.appendChild(actions);
+      card.appendChild(openButton);
+      grid.appendChild(card);
+    });
+  }
+
+  // ==================== Page 3: 藥單詳情 ====================
+  function renderPrescriptionDetail(prescriptionId) {
+    const rx = Data.getPrescriptionById(prescriptionId) || Data.getPrescriptions()[0];
+    if (!rx) return;
+
+    document.getElementById('detailPrescriptionTitle').textContent = rx.title;
+    document.getElementById('detailPrescriptionMeta').textContent = rx.hospital
+      ? `${rx.hospital} · 點擊喇叭即可語音朗讀`
+      : '點擊喇叭按鈕即可語音朗讀用藥說明';
+
+    const ocrNotice = document.getElementById('detailOcrNotice');
+    ocrNotice.textContent = Array.isArray(rx.ocrWarnings) ? rx.ocrWarnings.join(' ') : '';
+    ocrNotice.classList.toggle('hidden', !ocrNotice.textContent);
+
+    const list = document.getElementById('scheduleCardsList');
+    list.innerHTML = '';
+
+    rx.schedules.forEach((schedule) => {
+      const cardEl = CanvasCard.createInteractiveScheduleCard(schedule);
+      list.appendChild(cardEl);
+    });
+  }
+
+  function initPrescriptionTitleEvents() {
+    const dialog = document.getElementById('renamePrescriptionDialog');
+    const form = document.getElementById('renamePrescriptionForm');
+    const input = document.getElementById('renamePrescriptionInput');
+
+    document.getElementById('editPrescriptionTitleBtn').addEventListener('click', () => {
+      const prescription = Data.getPrescriptionById(state.selectedPrescriptionId);
+      if (!prescription) return;
+      input.value = prescription.title || '';
+      dialog.showModal();
+      input.focus();
+      input.select();
+    });
+
+    document.getElementById('cancelRenamePrescriptionBtn').addEventListener('click', () => {
+      dialog.close();
+    });
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const title = input.value.trim();
+      if (!title) {
+        showSnackbar('請輸入藥單名稱');
+        input.focus();
+        return;
+      }
+
+      const saved = Data.updatePrescriptionTitle(state.selectedPrescriptionId, title);
+      if (!saved) {
+        dialog.close();
+        showSnackbar('找不到這份藥單，請返回「我的藥單」重新開啟。');
+        return;
+      }
+
+      dialog.close();
+      renderPrescriptionDetail(state.selectedPrescriptionId);
+      showSnackbar(`藥單名稱已更新為「${title}」`);
+    });
+  }
+
+  // ==================== Page 4: 過敏史 ====================
+  function renderAllergiesForm() {
+    const listEl = document.getElementById('allergiesList');
+    listEl.innerHTML = '';
+
+    state.allergiesData.items.forEach((item, index) => {
+      const card = document.createElement('div');
+      card.className = 'record-item-card';
+      card.innerHTML = `
+        <div class="record-item-header">
+          <span class="record-index-pill">紀錄 ${index + 1}</span>
+          ${state.allergiesData.items.length > 1
+            ? `<button type="button" class="record-delete-btn" data-remove-allergy="${index}" aria-label="刪除此筆紀錄">
+                 <span class="material-symbols-rounded">delete_outline</span>
+               </button>`
+            : ''}
+        </div>
+        <div class="m3-field">
+          <label>學名</label>
+          <input type="text" data-allergy-field="drugName" data-index="${index}" placeholder="請輸入過敏藥品學名（例：Penicillin）" value="${escapeAttr(item.drugName)}" />
+        </div>
+        <div class="m3-field">
+          <label>曾經症狀（選填）</label>
+          <input type="text" data-allergy-field="symptoms" data-index="${index}" placeholder="例：皮膚起疹、呼吸不順" value="${escapeAttr(item.symptoms)}" />
+        </div>
+      `;
+      listEl.appendChild(card);
+    });
+
+    document.getElementById('allergyEmergencyName').value = state.allergiesData.emergencyName || '';
+    document.getElementById('allergyEmergencyPhone').value = state.allergiesData.emergencyPhone || '';
+
+    listEl.querySelectorAll('[data-allergy-field]').forEach((input) => {
+      input.addEventListener('input', (e) => {
+        const idx = Number(e.target.dataset.index);
+        const field = e.target.dataset.allergyField;
+        state.allergiesData.items[idx][field] = e.target.value;
+      });
+    });
+
+    listEl.querySelectorAll('[data-remove-allergy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.removeAllergy);
+        state.allergiesData.items.splice(idx, 1);
+        renderAllergiesForm();
+      });
+    });
+  }
+
+  function initAllergiesEvents() {
+    document.getElementById('addAllergyRowBtn').addEventListener('click', () => {
+      state.allergiesData.items.push({ drugName: '', symptoms: '' });
+      renderAllergiesForm();
+    });
+
+    document.getElementById('allergiesForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.allergiesData.emergencyName = document.getElementById('allergyEmergencyName').value.trim();
+      state.allergiesData.emergencyPhone = document.getElementById('allergyEmergencyPhone').value.trim();
+      Data.saveAllergies(state.allergiesData);
+      showSnackbar('已儲存過敏史資料');
+    });
+  }
+
+  // ==================== Page 5: 家族病史 ====================
+  function renderFamilyHistoryForm() {
+    const listEl = document.getElementById('familyHistoryList');
+    listEl.innerHTML = '';
+
+    state.familyData.items.forEach((item, index) => {
+      const card = document.createElement('div');
+      card.className = 'record-item-card';
+      card.innerHTML = `
+        <div class="record-item-header">
+          <span class="record-index-pill">紀錄 ${index + 1}</span>
+          ${state.familyData.items.length > 1
+            ? `<button type="button" class="record-delete-btn" data-remove-family="${index}" aria-label="刪除此筆紀錄">
+                 <span class="material-symbols-rounded">delete_outline</span>
+               </button>`
+            : ''}
+        </div>
+        <div class="m3-field">
+          <label>病名</label>
+          <input type="text" data-family-field="disease" data-index="${index}" placeholder="請輸入疾病名稱（例：高血壓、糖尿病）" value="${escapeAttr(item.disease)}" />
+        </div>
+        <div class="m3-field">
+          <label>罹患家人</label>
+          <input type="text" data-family-field="relation" data-index="${index}" placeholder="例：父親、外婆" value="${escapeAttr(item.relation)}" />
+        </div>
+      `;
+      listEl.appendChild(card);
+    });
+
+    document.getElementById('familyEmergencyName').value = state.familyData.emergencyName || '';
+    document.getElementById('familyEmergencyPhone').value = state.familyData.emergencyPhone || '';
+
+    listEl.querySelectorAll('[data-family-field]').forEach((input) => {
+      input.addEventListener('input', (e) => {
+        const idx = Number(e.target.dataset.index);
+        const field = e.target.dataset.familyField;
+        state.familyData.items[idx][field] = e.target.value;
+      });
+    });
+
+    listEl.querySelectorAll('[data-remove-family]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.removeFamily);
+        state.familyData.items.splice(idx, 1);
+        renderFamilyHistoryForm();
+      });
+    });
+  }
+
+  function initFamilyHistoryEvents() {
+    document.getElementById('addFamilyRowBtn').addEventListener('click', () => {
+      state.familyData.items.push({ disease: '', relation: '' });
+      renderFamilyHistoryForm();
+    });
+
+    document.getElementById('familyHistoryForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.familyData.emergencyName = document.getElementById('familyEmergencyName').value.trim();
+      state.familyData.emergencyPhone = document.getElementById('familyEmergencyPhone').value.trim();
+      Data.saveFamilyHistory(state.familyData);
+      showSnackbar('已儲存家族病史資料');
+    });
+  }
+
+  // ==================== Page 6: 用藥提醒（24 小時制 時：分 下拉選單） ====================
+  const REMINDER_SLOTS = [
+    { key: 'breakfast', label: '早餐時間', icon: 'wb_twilight' },
+    { key: 'lunch', label: '午餐時間', icon: 'light_mode' },
+    { key: 'dinner', label: '晚餐時間', icon: 'wb_sunny' },
+    { key: 'bedtime', label: '睡前時間', icon: 'bedtime' }
+  ];
+
+  function buildNumberOptions(max, selected) {
+    let html = '';
+    for (let i = 0; i <= max; i++) {
+      const val = String(i).padStart(2, '0');
+      html += `<option value="${val}" ${val === selected ? 'selected' : ''}>${val}</option>`;
+    }
+    return html;
+  }
+
+  function renderMedRemindersPage() {
+    const container = document.getElementById('reminderTimesList');
+    container.innerHTML = '';
+
+    REMINDER_SLOTS.forEach((slot) => {
+      const currentVal = state.medReminders[slot.key] || '08:00';
+      const [hh, mm] = currentVal.split(':');
+
+      const row = document.createElement('div');
+      row.className = 'reminder-time-row';
+      row.innerHTML = `
+        <div class="reminder-time-label-group">
+          <span class="reminder-time-icon">
+            <span class="material-symbols-rounded">${slot.icon}</span>
+          </span>
+          <span class="reminder-time-title">${slot.label}</span>
+        </div>
+        <div class="time-dropdown-pill" aria-label="${slot.label}選擇器">
+          <span class="material-symbols-rounded pill-chevron">keyboard_arrow_down</span>
+          <select class="time-select" data-slot="${slot.key}" data-part="hour" aria-label="${slot.label}小時">
+            ${buildNumberOptions(23, hh)}
+          </select>
+          <span class="time-colon">:</span>
+          <select class="time-select" data-slot="${slot.key}" data-part="minute" aria-label="${slot.label}分鐘">
+            ${buildNumberOptions(59, mm)}
+          </select>
+        </div>
+      `;
+      container.appendChild(row);
+    });
+
+    container.querySelectorAll('.time-select').forEach((select) => {
+      select.addEventListener('change', (e) => {
+        const slot = e.target.dataset.slot;
+        const hourEl = container.querySelector(`select[data-slot="${slot}"][data-part="hour"]`);
+        const minEl = container.querySelector(`select[data-slot="${slot}"][data-part="minute"]`);
+        state.medReminders[slot] = `${hourEl.value}:${minEl.value}`;
+      });
+    });
+  }
+
+  function initMedRemindersEvents() {
+    document.getElementById('saveMedRemindersBtn').addEventListener('click', () => {
+      Data.saveMedReminders(state.medReminders);
+      showSnackbar('已儲存個人用藥提醒時間');
+    });
+  }
+
+  // ==================== Page 7: 定期回診提醒（收合式新增 + 滑輪日期 + 左右滑動日曆） ====================
+  function getDaysInMonth(year, month1Based) {
+    return new Date(year, month1Based, 0).getDate();
+  }
+
+  function populateYearOptions(selectEl, centerYear, selectedYear) {
+    const startYear = centerYear - 5;
+    const endYear = centerYear + 10;
+    let html = '';
+    for (let y = startYear; y <= endYear; y++) {
+      html += `<option value="${y}" ${y === selectedYear ? 'selected' : ''}>${y}年</option>`;
+    }
+    selectEl.innerHTML = html;
+  }
+
+  function populateMonthOptions(selectEl, selectedMonth1Based) {
+    let html = '';
+    for (let m = 1; m <= 12; m++) {
+      html += `<option value="${m}" ${m === selectedMonth1Based ? 'selected' : ''}>${m}月</option>`;
+    }
+    selectEl.innerHTML = html;
+  }
+
+  function populateFollowupDayOptions(year, month1Based, preferredDay) {
+    const daySelect = document.getElementById('followupDaySelect');
+    const maxDay = getDaysInMonth(year, month1Based);
+    const clampedDay = Math.min(preferredDay, maxDay);
+    let html = '';
+    for (let d = 1; d <= maxDay; d++) {
+      html += `<option value="${d}" ${d === clampedDay ? 'selected' : ''}>${d}日</option>`;
+    }
+    daySelect.innerHTML = html;
+  }
+
+  function resetFollowupDateWheels(dateObj = new Date()) {
+    const y = dateObj.getFullYear();
+    const m = dateObj.getMonth() + 1;
+    const d = dateObj.getDate();
+
+    const yearSelect = document.getElementById('followupYearSelect');
+    const monthSelect = document.getElementById('followupMonthSelect');
+    populateYearOptions(yearSelect, y, y);
+    populateMonthOptions(monthSelect, m);
+    populateFollowupDayOptions(y, m, d);
+  }
+
+  function setFollowupFormOpen(isOpen) {
+    const panel = document.getElementById('followupFormPanel');
+    const trigger = document.getElementById('toggleFollowupFormBtn');
+    panel.classList.toggle('open', isOpen);
+    panel.setAttribute('aria-hidden', String(!isOpen));
+    trigger.setAttribute('aria-expanded', String(isOpen));
+
+    if (isOpen) {
+      resetFollowupDateWheels(new Date());
+    }
+  }
+
+  function populateFollowupPrescriptionOptions() {
+    const select = document.getElementById('followupPrescriptionSelect');
+    const prescriptions = Data.getPrescriptions();
+    select.innerHTML = prescriptions
+      .map((rx) => `<option value="${escapeAttr(rx.title)}">${escapeHtml(rx.title)}</option>`)
+      .join('');
+  }
+
+  function syncCalendarYearMonthControls() {
+    const nowYear = new Date().getFullYear();
+    const calYearSelect = document.getElementById('calYearSelect');
+    const calMonthSelect = document.getElementById('calMonthSelect');
+    const minY = Math.min(nowYear - 5, state.calendarYear - 1);
+    const maxY = Math.max(nowYear + 10, state.calendarYear + 1);
+
+    let yHtml = '';
+    for (let y = minY; y <= maxY; y++) {
+      yHtml += `<option value="${y}" ${y === state.calendarYear ? 'selected' : ''}>${y}年</option>`;
+    }
+    calYearSelect.innerHTML = yHtml;
+    populateMonthOptions(calMonthSelect, state.calendarMonth + 1);
+  }
+
+  function renderCalendar(slideDirection = null) {
+    const year = state.calendarYear;
+    const month = state.calendarMonth; // 0..11
+
+    syncCalendarYearMonthControls();
+
+    const grid = document.getElementById('calendarDaysGrid');
+    grid.classList.remove('slide-left', 'slide-right');
+    if (slideDirection) {
+      void grid.offsetWidth; // trigger reflow for smooth slide animation
+      grid.classList.add(slideDirection === 'left' ? 'slide-left' : 'slide-right');
+    }
+
+    grid.innerHTML = '';
+
+    const firstDay = new Date(year, month, 1);
+    const startWeekday = firstDay.getDay(); // 0 (Sun) .. 6 (Sat)
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const prevMonthDays = new Date(year, month, 0).getDate();
+
+    const todayKey = Data.formatDateKey(new Date());
+    const reminderDateSet = new Set(state.followups.map((item) => item.date));
+
+    // Leading days from previous month
+    for (let i = startWeekday - 1; i >= 0; i--) {
+      const dayNum = prevMonthDays - i;
+      const dateObj = new Date(year, month - 1, dayNum);
+      grid.appendChild(createCalendarDayButton(dateObj, true, todayKey, reminderDateSet));
+    }
+
+    // Current month days
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateObj = new Date(year, month, day);
+      grid.appendChild(createCalendarDayButton(dateObj, false, todayKey, reminderDateSet));
+    }
+
+    // Trailing days from next month (fill to complete rows of 7)
+    const totalCells = startWeekday + daysInMonth;
+    const remainder = totalCells % 7;
+    if (remainder !== 0) {
+      const trailing = 7 - remainder;
+      for (let day = 1; day <= trailing; day++) {
+        const dateObj = new Date(year, month + 1, day);
+        grid.appendChild(createCalendarDayButton(dateObj, true, todayKey, reminderDateSet));
+      }
+    }
+
+    renderFollowupListPanel();
+  }
+
+  function shiftCalendarMonth(delta) {
+    state.calendarMonth += delta;
+    if (state.calendarMonth < 0) {
+      state.calendarMonth = 11;
+      state.calendarYear -= 1;
+    } else if (state.calendarMonth > 11) {
+      state.calendarMonth = 0;
+      state.calendarYear += 1;
+    }
+    state.selectedCalendarDate = null;
+    renderCalendar(delta > 0 ? 'left' : 'right');
+  }
+
+  function createCalendarDayButton(dateObj, isOtherMonth, todayKey, reminderDateSet) {
+    const dateKey = Data.formatDateKey(dateObj);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cal-day-btn';
+    btn.textContent = String(dateObj.getDate());
+    btn.dataset.date = dateKey;
+
+    if (isOtherMonth) btn.classList.add('other-month');
+    if (dateKey === todayKey) btn.classList.add('is-today');
+    if (reminderDateSet.has(dateKey)) btn.classList.add('has-reminder');
+    if (state.selectedCalendarDate === dateKey) btn.classList.add('is-selected');
+
+    btn.addEventListener('click', () => {
+      if (Date.now() < state.suppressDayClickUntil) return;
+      if (isOtherMonth) {
+        state.calendarYear = dateObj.getFullYear();
+        state.calendarMonth = dateObj.getMonth();
+      }
+      state.selectedCalendarDate = state.selectedCalendarDate === dateKey ? null : dateKey;
+      renderCalendar();
+    });
+
+    return btn;
+  }
+
+  function renderFollowupListPanel() {
+    const labelEl = document.getElementById('selectedDateLabel');
+    const listEl = document.getElementById('dateRemindersList');
+    listEl.innerHTML = '';
+
+    const monthPrefix = `${state.calendarYear}-${String(state.calendarMonth + 1).padStart(2, '0')}`;
+    let itemsToShow = [];
+
+    if (state.selectedCalendarDate) {
+      labelEl.textContent = `${state.selectedCalendarDate} 的回診提醒`;
+      itemsToShow = state.followups.filter((f) => f.date === state.selectedCalendarDate);
+    } else {
+      labelEl.textContent = `${state.calendarYear}年${state.calendarMonth + 1}月 回診提醒`;
+      itemsToShow = state.followups
+        .filter((f) => f.date.startsWith(monthPrefix))
+        .sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    if (itemsToShow.length === 0) {
+      listEl.innerHTML = `<p class="reminder-empty-hint">目前沒有排定的回診提醒，可點擊上方「建立新的提醒」新增。</p>`;
+      return;
+    }
+
+    itemsToShow.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'reminder-chip-row';
+      row.innerHTML = `
+        <div class="reminder-chip-info">
+          <span class="reminder-chip-title">${escapeHtml(item.prescriptionTitle)} 回診</span>
+          <span class="reminder-chip-date">${item.date}</span>
+        </div>
+        <button type="button" class="record-delete-btn" data-delete-followup="${item.id}" aria-label="刪除此提醒">
+          <span class="material-symbols-rounded">delete_outline</span>
+        </button>
+      `;
+      listEl.appendChild(row);
+    });
+
+    listEl.querySelectorAll('[data-delete-followup]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.deleteFollowup;
+        state.followups = state.followups.filter((f) => f.id !== id);
+        Data.saveFollowups(state.followups);
+        renderCalendar();
+        showSnackbar('已刪除回診提醒');
+      });
+    });
+  }
+
+  function initFollowupEvents() {
+    const toggleBtn = document.getElementById('toggleFollowupFormBtn');
+    const cancelBtn = document.getElementById('cancelFollowupBtn');
+    const confirmBtn = document.getElementById('confirmFollowupBtn');
+    const panel = document.getElementById('followupFormPanel');
+    const yearWheel = document.getElementById('followupYearSelect');
+    const monthWheel = document.getElementById('followupMonthSelect');
+    const dayWheel = document.getElementById('followupDaySelect');
+
+    function syncDayWheel() {
+      const y = Number(yearWheel.value);
+      const m = Number(monthWheel.value);
+      const currentDay = Number(dayWheel.value) || 1;
+      populateFollowupDayOptions(y, m, currentDay);
+    }
+
+    yearWheel.addEventListener('change', syncDayWheel);
+    monthWheel.addEventListener('change', syncDayWheel);
+
+    toggleBtn.addEventListener('click', () => {
+      const isCurrentlyOpen = panel.classList.contains('open');
+      setFollowupFormOpen(!isCurrentlyOpen);
+    });
+
+    cancelBtn.addEventListener('click', () => {
+      setFollowupFormOpen(false);
+    });
+
+    confirmBtn.addEventListener('click', () => {
+      const prescriptionTitle = document.getElementById('followupPrescriptionSelect').value;
+      const y = Number(yearWheel.value);
+      const m = Number(monthWheel.value);
+      const d = Number(dayWheel.value);
+      const dateStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+      const newReminder = {
+        id: `fu-${Date.now()}`,
+        prescriptionTitle,
+        date: dateStr
+      };
+
+      state.followups.push(newReminder);
+      Data.saveFollowups(state.followups);
+
+      // Jump calendar to the newly added reminder's month & select date
+      state.calendarYear = y;
+      state.calendarMonth = m - 1;
+      state.selectedCalendarDate = dateStr;
+
+      // Collapse panel back up after confirmation
+      setFollowupFormOpen(false);
+      renderCalendar();
+      showSnackbar(`已建立 ${dateStr}「${prescriptionTitle}」回診提醒`);
+    });
+
+    // Calendar year/month dropdown selectors
+    document.getElementById('calYearSelect').addEventListener('change', (e) => {
+      state.calendarYear = Number(e.target.value);
+      state.selectedCalendarDate = null;
+      renderCalendar();
+    });
+
+    document.getElementById('calMonthSelect').addEventListener('change', (e) => {
+      state.calendarMonth = Number(e.target.value) - 1;
+      state.selectedCalendarDate = null;
+      renderCalendar();
+    });
+
+    document.getElementById('calPrevMonthBtn').addEventListener('click', () => {
+      shiftCalendarMonth(-1);
+    });
+
+    document.getElementById('calNextMonthBtn').addEventListener('click', () => {
+      shiftCalendarMonth(1);
+    });
+
+    document.getElementById('calTodayBtn').addEventListener('click', () => {
+      const now = new Date();
+      state.calendarYear = now.getFullYear();
+      state.calendarMonth = now.getMonth();
+      state.selectedCalendarDate = null;
+      renderCalendar();
+    });
+
+    // Left / Right Swipe support on Calendar (Touch + Mouse drag)
+    const swipeArea = document.getElementById('calendarSwipeArea');
+    let swipeStartX = null;
+    let swipeStartY = null;
+
+    swipeArea.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      swipeStartX = e.touches[0].clientX;
+      swipeStartY = e.touches[0].clientY;
+    }, { passive: true });
+
+    swipeArea.addEventListener('touchend', (e) => {
+      if (swipeStartX === null || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - swipeStartX;
+      const dy = e.changedTouches[0].clientY - swipeStartY;
+      swipeStartX = null;
+      swipeStartY = null;
+      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        shiftCalendarMonth(dx < 0 ? 1 : -1);
+      }
+    }, { passive: true });
+
+    // Mouse drag swipe for desktop testing (allow starting on day buttons too!)
+    let mouseDownX = null;
+    let mouseDownY = null;
+    swipeArea.addEventListener('mousedown', (e) => {
+      if (e.target.closest('select, .cal-icon-btn')) return;
+      mouseDownX = e.clientX;
+      mouseDownY = e.clientY;
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (mouseDownX === null) return;
+      const dx = e.clientX - mouseDownX;
+      const dy = e.clientY - mouseDownY;
+      mouseDownX = null;
+      mouseDownY = null;
+      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        state.suppressDayClickUntil = Date.now() + 250;
+        shiftCalendarMonth(dx < 0 ? 1 : -1);
+      }
+    });
+  }
+
+  // ==================== Utilities ====================
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function escapeAttr(str) {
+    return escapeHtml(str).replace(/"/g, '&quot;');
+  }
+
+  // ==================== LIFF & URL 參數直達分頁 ====================
+  const LIFF_ID = '2013162437-13wjJG85';
+
+  const PAGE_ALIAS_MAP = {
+    upload: 'home',
+    home: 'home',
+    list: 'prescriptions',
+    prescriptions: 'prescriptions',
+    appointments: 'followup',
+    followup: 'followup',
+    allergies: 'allergies',
+    family: 'family-history',
+    'family-history': 'family-history',
+    reminders: 'med-reminders',
+    'med-reminders': 'med-reminders'
+  };
+
+  function resolveInitialPageFromUrl() {
+    const searchParams = new URLSearchParams(window.location.search);
+    let rawPage = searchParams.get('page');
+
+    // LINE LIFF 登入跳轉時，參數可能會被包在 liff.state（例：?liff.state=%3Fpage%3Dlist）
+    if (!rawPage) {
+      const liffState = searchParams.get('liff.state');
+      if (liffState) {
+        const cleaned = liffState.replace(/^\/+/, '');
+        const queryPart = cleaned.includes('?') ? cleaned.slice(cleaned.indexOf('?') + 1) : cleaned;
+        const stateParams = new URLSearchParams(queryPart);
+        rawPage = stateParams.get('page') || cleaned.replace(/^\?/, '');
+      }
+    }
+
+    if (!rawPage && window.location.hash) {
+      rawPage = window.location.hash.replace(/^#\/?/, '');
+    }
+
+    if (!rawPage) return 'home';
+    const normalized = rawPage.trim().toLowerCase();
+    return PAGE_ALIAS_MAP[normalized] || 'home';
+  }
+
+  async function initLiffSafely() {
+    if (typeof window.liff === 'undefined') return;
+    try {
+      await window.liff.init({ liffId: LIFF_ID });
+      // liff.init 完成後網址可能從 ?liff.state=... 展開成 ?page=...，再檢查一次確保直達目標頁
+      const targetPage = resolveInitialPageFromUrl();
+      if (targetPage && targetPage !== state.currentPage) {
+        navigateTo(targetPage);
+      }
+    } catch (err) {
+      console.info('目前不在 LINE LIFF 環境或初始化略過：', err);
+    }
+  }
+
+  // ==================== Init ====================
+  document.addEventListener('DOMContentLoaded', () => {
+    initNavigation();
+    initUploadCard();
+    initPrescriptionTitleEvents();
+    initAllergiesEvents();
+    initFamilyHistoryEvents();
+    initMedRemindersEvents();
+    initFollowupEvents();
+
+    const initialPage = resolveInitialPageFromUrl();
+    navigateTo(initialPage);
+    initLiffSafely();
+  });
+})();

@@ -6,6 +6,7 @@ window.MedCanvasCard = (() => {
   const TIMING_TEXT = {
     before_meal: '飯前',
     after_meal: '飯後',
+    with_meal: '隨餐',
     anytime: '不限飯前飯後',
     bedtime: '睡前',
     as_needed: '需要時依藥袋使用',
@@ -163,6 +164,7 @@ window.MedCanvasCard = (() => {
   }
 
   function doseSpeech(med) {
+    if (med.quantity === '適量') return '數量 1';
     if (med.quantity === null || med.quantity === undefined || med.quantity === '') return '數量尚未辨識';
     return `數量 ${med.quantity}${med.unit ? ` ${med.unit}` : ''}`;
   }
@@ -306,8 +308,24 @@ window.MedCanvasCard = (() => {
     ctx.fillStyle = '#EAF1EC';
     ctx.fill();
 
-    if (medicationPhotoAtlasReady) {
-      const crop = PHOTO_CROPS[form] || PHOTO_CROPS.round_tablet;
+    if (form === 'unknown') {
+      // Do not show a tablet photo when OCR only knows the route (for example,
+      // eye use) but cannot tell ointment from drops or another formulation.
+      ctx.strokeStyle = '#8AA99B';
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, x + size * 0.2, y + size * 0.2, size * 0.6, size * 0.6, 8);
+      ctx.stroke();
+      ctx.fillStyle = '#527867';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${Math.round(size * 0.48)}px "Noto Sans TC", sans-serif`;
+      ctx.fillText('?', x + size / 2, y + size / 2);
+      ctx.restore();
+      return;
+    }
+
+    if (medicationPhotoAtlasReady && PHOTO_CROPS[form]) {
+      const crop = PHOTO_CROPS[form];
       const inset = 3;
       const scale = Math.min((size - inset * 2) / crop.width, (size - inset * 2) / crop.height);
       const drawWidth = crop.width * scale;
@@ -508,6 +526,23 @@ window.MedCanvasCard = (() => {
       drawMiniBowl(ctx, -11, -11);
       drawMiniPill(ctx, 12, 13, -0.78, 0.9);
       drawArrow(ctx, -4, -4, 6, 6, '#F18432', 3.8, 7.5, 6.5);
+      ctx.restore();
+    } else if (timing === 'with_meal') {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(Math.min(1, r / 27) * 0.98, Math.min(1, r / 27) * 0.98);
+      // Poster symbol for taking medicine together with food: bowl + sign + pill.
+      drawMiniBowl(ctx, -10, -8);
+      ctx.strokeStyle = '#F18432';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(5, -8);
+      ctx.lineTo(11, -8);
+      ctx.moveTo(8, -11);
+      ctx.lineTo(8, -5);
+      ctx.stroke();
+      drawMiniPill(ctx, 11, 11, -0.78, 0.72);
       ctx.restore();
     } else if (timing === 'bedtime') {
       ctx.fillStyle = '#FFF3B0';
@@ -815,15 +850,13 @@ window.MedCanvasCard = (() => {
       ctx.fillStyle = '#3AA3C7';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      if (med.quantity === null || med.quantity === undefined || med.quantity === '') {
+      const quantity = med.quantity === '適量' ? 1 : med.quantity;
+      if (quantity === null || quantity === undefined || quantity === '') {
         ctx.font = '700 23px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
-        ctx.fillText('×?', 128, rowCy - 5);
-        ctx.fillStyle = '#53645C';
-        ctx.font = '600 9px "Noto Sans TC", sans-serif';
-        ctx.fillText('數量待辨', 128, rowCy + 14);
+        ctx.fillText('×?', 128, rowCy);
       } else {
         ctx.font = '700 24px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
-        ctx.fillText(`×${med.quantity}`, 128, rowCy);
+        ctx.fillText(`×${quantity}`, 128, rowCy);
       }
 
       // Timing Pictogram

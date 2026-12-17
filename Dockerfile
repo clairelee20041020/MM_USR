@@ -22,6 +22,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server.py ./
+COPY ocr_candidate_parser.py ./
 COPY frontend ./frontend
 
 EXPOSE 10000
