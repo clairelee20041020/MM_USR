@@ -12,8 +12,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libglib2.0-0 \
     && mkdir -p /app/tessdata \
-    && curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/chi_tra.traineddata -o /app/tessdata/chi_tra.traineddata \
-    && curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata -o /app/tessdata/eng.traineddata \
+    && curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/chi_tra.traineddata -o /app/tessdata/chi_tra.traineddata \
+    && curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/eng.traineddata -o /app/tessdata/eng.traineddata \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

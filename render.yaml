@@ -5,3 +5,16 @@ services:
     plan: free
     healthCheckPath: /health
     autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mm-usr-med-helper-db
+          property: connectionString
+      - key: APP_TIMEZONE
+        value: Asia/Taipei
+
+databases:
+  - name: mm-usr-med-helper-db
+    databaseName: mm_usr_med_helper
+    user: mm_usr_med_helper
+    plan: free

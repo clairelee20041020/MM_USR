@@ -7,21 +7,31 @@
 """
 
 import asyncio
+from dotenv import load_dotenv
 import base64
 from difflib import SequenceMatcher
 import hashlib
+import hmac
 import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from email import policy
 from email.parser import BytesParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.request import Request, urlopen
+from urllib.error import URLError, HTTPError
 
 BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env", override=True)
 PYDEPS_DIR = BASE_DIR / ".pydeps"
 if PYDEPS_DIR.exists():
     sys.path.insert(0, str(PYDEPS_DIR))
@@ -37,6 +47,13 @@ except ImportError:
     np = None
     pytesseract = None
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None
+    dict_row = None
+
 FRONTEND_DIR = BASE_DIR / "frontend"
 TTS_CACHE_DIR = BASE_DIR / "tts_cache"
 TTS_CACHE_DIR.mkdir(exist_ok=True)
@@ -44,6 +61,531 @@ TTS_CACHE_DIR.mkdir(exist_ok=True)
 DEFAULT_VOICE = "zh-TW-HsiaoChenNeural"  # 台灣腔溫柔女聲（另有 zh-TW-YunJheNeural 男聲）
 DEFAULT_RATE = "-10%"  # 略放慢 10%，方便長者聽清楚
 MAX_OCR_UPLOAD_BYTES = 12 * 1024 * 1024
+DATA_DB = Path(os.environ.get("MEDHELPER_DB", BASE_DIR / "medhelper.sqlite3"))
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "")
+LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET", "")
+LINE_LIFF_ID = os.environ.get("LINE_LIFF_ID", "")
+LINE_CHANNEL_ID = os.environ.get("LINE_CHANNEL_ID", LINE_LIFF_ID.split("-", 1)[0])
+APP_TIMEZONE = ZoneInfo(os.environ.get("APP_TIMEZONE", "Asia/Taipei"))
+
+
+def db_connect():
+    if DATABASE_URL:
+        if psycopg is None:
+            raise RuntimeError("已設定 DATABASE_URL，但未安裝 psycopg[binary]。")
+        return PostgresCompatConnection(psycopg.connect(DATABASE_URL, row_factory=dict_row))
+    conn = sqlite3.connect(DATA_DB, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+class PostgresCompatConnection:
+    """Small adapter for the SQLite-style execute calls used by this app."""
+    def __init__(self, connection):
+        self.connection = connection
+
+    def __enter__(self):
+        self.connection.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return self.connection.__exit__(exc_type, exc, traceback)
+
+    def execute(self, query, params=()):
+        query = query.strip()
+        ignore_insert = query.upper().startswith("INSERT OR IGNORE INTO ")
+        if ignore_insert:
+            query = re.sub(r"^INSERT OR IGNORE INTO", "INSERT INTO", query, flags=re.IGNORECASE)
+            query = query.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+        query = query.replace("?", "%s")
+        return self.connection.execute(query, params)
+
+
+def init_data_db():
+    with db_connect() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS user_data (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS pushed_reminders (key TEXT PRIMARY KEY, sent_at TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS medication_confirmations (user_id TEXT NOT NULL, med_date TEXT NOT NULL, slot TEXT NOT NULL, confirmed_at TEXT NOT NULL, PRIMARY KEY(user_id,med_date,slot))")
+        conn.execute("CREATE TABLE IF NOT EXISTS ocr_drafts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, prescription_json TEXT NOT NULL, created_at TEXT NOT NULL)")
+
+
+def authorized_user(handler):
+    auth = handler.headers.get("Authorization", "")
+    if not auth.lower().startswith("bearer ") or not LINE_CHANNEL_ID:
+        return None
+    body = urlencode({"id_token": auth.split(" ", 1)[1], "client_id": LINE_CHANNEL_ID}).encode()
+    request = Request("https://api.line.me/oauth2/v2.1/verify", data=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urlopen(request, timeout=8) as response:
+            return json.loads(response.read()).get("sub")
+    except (URLError, HTTPError, TimeoutError, ValueError):
+        return None
+
+
+def push_line_message(user_id, text):
+    if not LINE_CHANNEL_ACCESS_TOKEN:
+        print("LINE 推播未送出：缺少 LINE_CHANNEL_ACCESS_TOKEN", flush=True)
+        return False
+    body = json.dumps({"to": user_id, "messages": [{"type": "text", "text": text}]}, ensure_ascii=False).encode()
+    request = Request("https://api.line.me/v2/bot/message/push", data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}"})
+    try:
+        with urlopen(request, timeout=8):
+            print(f"LINE 推播成功：user={user_id[:8]}…", flush=True)
+            return True
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        print(f"LINE 推播遭拒：HTTP {exc.code} {detail}", flush=True)
+        return False
+    except (URLError, TimeoutError) as exc:
+        print(f"LINE 推播連線失敗：{exc}", flush=True)
+        return False
+
+
+def push_medication_card(user_id, med_date, slot, label, medications):
+    if not LINE_CHANNEL_ACCESS_TOKEN:
+        print("LINE 推播未送出：缺少 LINE_CHANNEL_ACCESS_TOKEN", flush=True)
+        return False
+    timing_labels = {"before_meal": "飯前", "after_meal": "飯後", "anytime": "不限時間", "bedtime": "睡前", "as_prescribed": "依藥袋指示"}
+    lines = []
+    for med in medications[:12]:
+        qty = med.get("quantity")
+        amount = f" {qty}{med.get('unit', '')}" if qty else ""
+        timing = timing_labels.get(med.get("timing", ""), "")
+        suffix = f"（{timing}）" if timing else ""
+        lines.append(f"• {med.get('name', '藥品')}{amount}{suffix}")
+    if not lines:
+        lines = ["請開啟用藥小幫手查看藥單"]
+    contents = {
+        "type": "bubble", "size": "mega",
+        "header": {"type": "box", "layout": "vertical", "backgroundColor": "#155E75", "contents": [
+            {"type": "text", "text": f"⏰ {label}用藥時間到了", "color": "#FFFFFF", "weight": "bold", "size": "xl", "wrap": True}
+        ]},
+        "body": {"type": "box", "layout": "vertical", "spacing": "md", "contents": [
+            {"type": "text", "text": "請依藥袋或藥師指示服用：", "size": "md", "color": "#4B5563", "wrap": True},
+            {"type": "text", "text": "\n".join(lines), "size": "lg", "weight": "bold", "color": "#111827", "wrap": True}
+        ]},
+        "footer": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": [
+            {"type": "button", "style": "primary", "color": "#059669", "height": "md", "action": {
+                "type": "postback", "label": "✅ 我已服用", "data": urlencode({"action": "med_taken", "date": med_date, "slot": slot})
+            }}
+        ]}
+    }
+    payload = {"to": user_id, "messages": [{"type": "flex", "altText": f"⏰ {label}用藥提醒", "contents": contents}]}
+    try:
+        line_request("https://api.line.me/v2/bot/message/push", "POST", payload)
+        print(f"LINE 用藥卡片推播成功：user={user_id[:8]}… slot={slot}", flush=True)
+        return True
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        print(f"LINE 用藥卡片遭拒：HTTP {exc.code} {detail}", flush=True)
+        return False
+    except (URLError, TimeoutError) as exc:
+        print(f"LINE 用藥卡片連線失敗：{exc}", flush=True)
+        return False
+
+
+def push_followup_card(user_id, title, appointment_date, appointment_time):
+    if not LINE_CHANNEL_ACCESS_TOKEN:
+        print("LINE 回診圖卡未送出：缺少 LINE_CHANNEL_ACCESS_TOKEN", flush=True)
+        return False
+    time_label = appointment_time or "時間未定"
+    contents = {
+        "type": "bubble",
+        "size": "mega",
+        "header": {
+            "type": "box", "layout": "vertical", "backgroundColor": "#4F46A5",
+            "contents": [{
+                "type": "text", "text": "📅 回診提醒", "color": "#FFFFFF",
+                "weight": "bold", "size": "xl", "wrap": True,
+            }],
+        },
+        "body": {
+            "type": "box", "layout": "vertical", "spacing": "lg",
+            "contents": [
+                {"type": "text", "text": title[:100] or "回診", "size": "xxl", "weight": "bold", "color": "#111827", "wrap": True},
+                {"type": "separator"},
+                {"type": "text", "text": f"看診日期：{appointment_date}", "size": "lg", "color": "#374151", "wrap": True},
+                {"type": "text", "text": f"看診時間：{time_label}", "size": "lg", "color": "#374151", "wrap": True},
+                {"type": "text", "text": "本提醒於看診前 4 小時送出", "size": "md", "weight": "bold", "color": "#4F46A5", "wrap": True},
+                {"type": "text", "text": "出門前請確認看診資訊，並記得攜帶健保卡及相關資料。", "size": "md", "color": "#4B5563", "wrap": True},
+            ],
+        },
+    }
+    payload = {
+        "to": user_id,
+        "messages": [{"type": "flex", "altText": f"回診提醒：{appointment_date} {time_label}", "contents": contents}],
+    }
+    try:
+        line_request("https://api.line.me/v2/bot/message/push", "POST", payload)
+        print(f"LINE 回診圖卡推播成功：user={user_id[:8]}… date={appointment_date} time={time_label}", flush=True)
+        return True
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        print(f"LINE 回診圖卡遭拒：HTTP {exc.code} {detail}", flush=True)
+        return False
+    except (URLError, TimeoutError) as exc:
+        print(f"LINE 回診圖卡連線失敗：{exc}", flush=True)
+        return False
+
+
+def verify_line_access_token():
+    """Check the configured token without ever logging or returning its value."""
+    if not LINE_CHANNEL_ACCESS_TOKEN:
+        print("LINE token 檢查失敗：MM_USR/.env 未設定 LINE_CHANNEL_ACCESS_TOKEN", flush=True)
+        return
+    request = Request(
+        "https://api.line.me/v2/oauth/verify",
+        data=urlencode({"access_token": LINE_CHANNEL_ACCESS_TOKEN}).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            result = json.loads(response.read())
+        print(f"LINE token 有效；Messaging API Channel ID={result.get('client_id', '未知')}", flush=True)
+    except HTTPError as exc:
+        print(f"LINE token 檢查失敗：HTTP {exc.code}（請核對 Messaging API Channel 的 token）", flush=True)
+    except (URLError, TimeoutError, ValueError) as exc:
+        print(f"LINE token 檢查無法完成：{type(exc).__name__}", flush=True)
+
+
+def reminder_scheduler():
+    while True:
+        try:
+            now = datetime.now(APP_TIMEZONE)
+            with db_connect() as conn:
+                users = conn.execute("SELECT user_id,payload FROM user_data").fetchall()
+                for row in users:
+                    payload = json.loads(row["payload"])
+                    reminder_times = payload.get("mm_usr_med_reminders_v1", {})
+                    today = now.strftime("%Y-%m-%d")
+                    for slot, label in (("breakfast", "早餐"), ("lunch", "午餐"), ("dinner", "晚餐"), ("bedtime", "睡前")):
+                        if reminder_times.get(slot) != now.strftime("%H:%M"):
+                            continue
+                        print(f"提醒時間符合：user={row['user_id'][:8]}… slot={slot}", flush=True)
+                        # Include the configured time in the dedupe key so a
+                        # user can change a reminder and test it again on the
+                        # same day; retries for the same slot/time stay deduped.
+                        key = f"med:{row['user_id']}:{today}:{slot}:{reminder_times.get(slot)}"
+                        if conn.execute("SELECT 1 FROM pushed_reminders WHERE key=?", (key,)).fetchone():
+                            continue
+                        period = {"breakfast": "morning", "lunch": "noon", "dinner": "evening", "bedtime": "bedtime"}[slot]
+                        medication_items = []
+                        for prescription in payload.get("mm_usr_prescriptions_v1", []):
+                            for schedule in prescription.get("schedules", []):
+                                if schedule.get("period") == period:
+                                    medication_items.extend(schedule.get("medications", []))
+                        if push_medication_card(row["user_id"], today, slot, label, medication_items):
+                            conn.execute("INSERT OR IGNORE INTO pushed_reminders VALUES(?,?)", (key, now.isoformat()))
+                    for appointment in payload.get("mm_usr_followups_v1", []):
+                        appointment_date = appointment.get("date", "")
+                        appointment_time = appointment.get("time", "")
+                        if appointment_time:
+                            try:
+                                appointment_at = datetime.strptime(
+                                    f"{appointment_date} {appointment_time}", "%Y-%m-%d %H:%M"
+                                ).replace(tzinfo=APP_TIMEZONE)
+                            except ValueError:
+                                print(f"回診提醒時間格式錯誤：id={appointment.get('id')}", flush=True)
+                                continue
+                            remind_at = appointment_at - timedelta(hours=4)
+                            if not (remind_at <= now < appointment_at):
+                                continue
+                        elif appointment_date != (now + timedelta(days=1)).strftime("%Y-%m-%d"):
+                            # Existing reminders without a time keep their original
+                            # day-before notification behavior.
+                            continue
+                        print(f"回診提醒日期符合：user={row['user_id'][:8]}… id={appointment.get('id')}", flush=True)
+                        key = f"appt:{row['user_id']}:{appointment.get('id')}"
+                        if conn.execute("SELECT 1 FROM pushed_reminders WHERE key=?", (key,)).fetchone():
+                            continue
+                        title = appointment.get("prescriptionTitle", "回診")
+                        if push_followup_card(row["user_id"], title, appointment_date, appointment_time):
+                            conn.execute("INSERT OR IGNORE INTO pushed_reminders VALUES(?,?)", (key, now.isoformat()))
+        except Exception as exc:
+            print(f"提醒排程錯誤：{exc}", flush=True)
+        time.sleep(30)
+
+
+def line_request(url: str, method: str, payload=None):
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {"Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    request = Request(url, data=body, headers=headers, method=method)
+    with urlopen(request, timeout=20) as response:
+        return response.read()
+
+
+def reply_line(reply_token: str, text: str):
+    line_request("https://api.line.me/v2/bot/message/reply", "POST", {
+        "replyToken": reply_token,
+        "messages": [{"type": "text", "text": text[:4900]}],
+    })
+
+
+def build_today_medication_card(user_id: str) -> dict:
+    now = datetime.now(APP_TIMEZONE)
+    today = now.strftime("%Y-%m-%d")
+    slot_info = [
+        ("breakfast", "morning", "早餐"),
+        ("lunch", "noon", "午餐"),
+        ("dinner", "evening", "晚餐"),
+        ("bedtime", "bedtime", "睡前"),
+    ]
+    with db_connect() as conn:
+        row = conn.execute("SELECT payload FROM user_data WHERE user_id=?", (user_id,)).fetchone()
+        confirmed = {
+            r["slot"] for r in conn.execute(
+                "SELECT slot FROM medication_confirmations WHERE user_id=? AND med_date=?",
+                (user_id, today),
+            ).fetchall()
+        }
+    payload = json.loads(row["payload"]) if row else {}
+    prescriptions = payload.get("mm_usr_prescriptions_v1", [])
+    slot_contents = []
+    has_any = False
+    for slot, period, label in slot_info:
+        meds = []
+        for prescription in prescriptions:
+            for schedule in prescription.get("schedules", []):
+                if schedule.get("period") == period:
+                    meds.extend(schedule.get("medications", []))
+        if not meds and slot not in confirmed:
+            continue
+        has_any = True
+        names = "、".join((med.get("name") or "藥名待核對") for med in meds[:6])
+        if len(meds) > 6:
+            names += f"等共 {len(meds)} 項"
+        is_confirmed = slot in confirmed
+        slot_contents.append({
+            "type": "box", "layout": "vertical", "spacing": "xs",
+            "backgroundColor": "#F3F7F4" if is_confirmed else "#FFF8E7",
+            "cornerRadius": "12px", "paddingAll": "14px",
+            "contents": [
+                {"type": "text", "text": f"{'✅' if is_confirmed else '⬜'} {label}", "size": "xl", "weight": "bold", "color": "#155E45" if is_confirmed else "#765514", "wrap": True},
+                {"type": "text", "text": names or "藥單尚未列出藥品", "size": "md", "color": "#374151", "wrap": True},
+                {"type": "text", "text": "已確認服用" if is_confirmed else "尚未收到服用確認", "size": "md", "weight": "bold", "color": "#155E45" if is_confirmed else "#765514", "wrap": True},
+            ],
+        })
+    if not has_any:
+        slot_contents.append({"type": "text", "text": "目前沒有今天的藥單項目或服用確認紀錄。", "size": "lg", "wrap": True, "color": "#374151"})
+    slot_contents.append({"type": "text", "text": "未收到確認不代表一定沒服用，請以實際情況為準。", "size": "sm", "wrap": True, "color": "#6B7280"})
+    return {
+        "type": "flex",
+        "altText": f"今天 {today} 的服藥確認狀況",
+        "contents": {
+            "type": "bubble", "size": "mega",
+            "header": {"type": "box", "layout": "vertical", "backgroundColor": "#155E75", "contents": [
+                {"type": "text", "text": "今天吃藥了嗎？", "size": "xxl", "weight": "bold", "color": "#FFFFFF", "wrap": True},
+                {"type": "text", "text": today, "size": "md", "color": "#D1FAE5", "margin": "sm"},
+            ]},
+            "body": {"type": "box", "layout": "vertical", "spacing": "md", "contents": slot_contents},
+        },
+    }
+
+
+def line_image_bytes(message_id: str) -> bytes:
+    request = Request(
+        f"https://api-data.line.me/v2/bot/message/{message_id}/content",
+        headers={"Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}"},
+    )
+    with urlopen(request, timeout=25) as response:
+        data = response.read(MAX_OCR_UPLOAD_BYTES + 1)
+    if not data or len(data) > MAX_OCR_UPLOAD_BYTES:
+        raise ValueError("照片為空或超過 12 MB，請重新傳送較小的照片。")
+    return data
+
+
+def create_line_ocr_draft(user_id: str, parsed: dict, warnings: list[str]) -> tuple[str, dict, int]:
+    period_labels = {"morning": "早上", "noon": "中午", "evening": "晚上", "bedtime": "睡前", "pending": "時段待辨識"}
+    schedules = []
+    meds = parsed.get("medications", [])
+    for period in ("morning", "noon", "evening", "bedtime", "pending"):
+        items = [
+            {
+                "name": med.get("name") or "藥名待辨識",
+                "form": med.get("form") or "round_tablet",
+                "quantity": med.get("quantity"),
+                "unit": med.get("unit") or "",
+                "timing": med.get("timing") or "as_prescribed",
+                "usage": med.get("usage") or "as_prescribed",
+            }
+            for med in meds if med.get("period") == period
+        ]
+        if items:
+            schedules.append({"period": period, "periodLabel": period_labels[period], "medications": items})
+    prescription = {
+        "id": f"rx-line-{int(time.time() * 1000)}",
+        "title": parsed.get("title") or "LINE 上傳藥單",
+        "hospital": parsed.get("hospital") or "",
+        "schedules": schedules,
+        "ocrWarnings": warnings,
+    }
+    draft_id = os.urandom(12).hex()
+    with db_connect() as conn:
+        conn.execute("INSERT INTO ocr_drafts(id,user_id,prescription_json,created_at) VALUES(?,?,?,?)", (draft_id,user_id,json.dumps(prescription, ensure_ascii=False),datetime.now(APP_TIMEZONE).isoformat()))
+    return draft_id, prescription, len(meds)
+
+
+def reply_line_messages(reply_token: str, messages: list[dict]):
+    line_request("https://api.line.me/v2/bot/message/reply", "POST", {"replyToken": reply_token, "messages": messages[:5]})
+
+
+def handle_line_image_event(event: dict):
+    reply_token = event.get("replyToken")
+    user_id = (event.get("source") or {}).get("userId")
+    try:
+        image = line_image_bytes(event["message"]["id"])
+        status, result = recognize_prescription_image(image)
+        if status != 200:
+            reply_line(reply_token, result.get("error", "照片辨識暫時失敗，請稍後再試。"))
+            return
+        parsed = result.get("prescription") or {}
+        meds = parsed.get("medications", [])
+        if not user_id:
+            reply_line(reply_token, "收到照片，但無法辨識 LINE 使用者。請直接在 LINE 官方帳號聊天室傳送照片。")
+            return
+        if not meds:
+            reply_line(reply_token, "收到藥單照片，但目前無法可靠辨識藥品。請換清晰、正面、光線充足的照片，並由藥師協助核對藥名與用法。")
+            return
+        draft_id, prescription, count = create_line_ocr_draft(user_id, parsed, result.get("warnings", []))
+        period_labels = {"morning": "早上", "noon": "中午", "evening": "晚上", "bedtime": "睡前", "pending": "時段待辨識"}
+        timing_labels = {"before_meal": "飯前", "after_meal": "飯後", "anytime": "不限時間", "bedtime": "睡前", "as_prescribed": "依藥袋指示"}
+        med_lines = []
+        for schedule in prescription["schedules"]:
+            med_lines.append(f"【{schedule['periodLabel']}】")
+            for med in schedule["medications"]:
+                qty = med.get("quantity")
+                amount = f" {qty}{med.get('unit', '')}" if qty else "（數量待確認）"
+                timing = timing_labels.get(med.get("timing", "as_prescribed"), "請核對用法")
+                med_lines.append(f"• {med['name']}{amount}｜{timing}")
+        display_text = "\n".join(med_lines[:35]) or "沒有辨識到藥品項目。"
+        has_warnings = bool(result.get("warnings")) or any(m.get("name") == "藥名待辨識" or not m.get("quantity") for s in prescription["schedules"] for m in s["medications"])
+        warning_text = "\n\n⚠️ 有欄位不確定，請先對照藥袋核對。" if has_warnings else "\n\n請仍以藥袋／藥師指示為準。"
+        bubble = {
+            "type": "bubble", "size": "mega",
+            "header": {"type": "box", "layout": "vertical", "backgroundColor": "#155E75", "contents": [
+                {"type": "text", "text": f"藥單辨識結果：{prescription['title']}", "color": "#FFFFFF", "weight": "bold", "size": "lg", "wrap": True}
+            ]},
+            "body": {"type": "box", "layout": "vertical", "spacing": "md", "contents": [
+                {"type": "text", "text": display_text + warning_text, "size": "md", "color": "#111827", "wrap": True}
+            ]},
+            "footer": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": [
+                {"type": "button", "style": "primary", "color": "#059669", "action": {"type": "postback", "label": "確認後新增到我的藥單", "data": urlencode({"action": "confirm_ocr", "draft_id": draft_id})}},
+                {"type": "button", "style": "secondary", "action": {"type": "postback", "label": "不儲存", "data": urlencode({"action": "discard_ocr", "draft_id": draft_id})}}
+            ]}
+        }
+        reply_line_messages(reply_token, [{"type": "flex", "altText": f"藥單辨識結果：{prescription['title']}", "contents": bubble}])
+        print(f"LINE 藥單辨識結果已回覆，等待使用者核對：項目數={count}", flush=True)
+    except Exception as exc:
+        print(f"LINE 藥單照片處理失敗：{exc}", flush=True)
+        try:
+            reply_line(reply_token, "藥單照片處理失敗，請稍後重試；若持續失敗，請改用 LIFF 上傳。")
+        except Exception as reply_exc:
+            print(f"LINE 錯誤回覆失敗：{reply_exc}", flush=True)
+
+
+def process_line_events(events: list[dict]):
+    for event in events:
+        event_type = event.get("type")
+        if event_type == "message" and (event.get("message") or {}).get("type") == "image":
+            handle_line_image_event(event)
+        elif event_type == "message" and (event.get("message") or {}).get("type") == "text":
+            message = (event.get("message") or {}).get("text", "").strip()
+            reply_token = event.get("replyToken")
+            user_id = (event.get("source") or {}).get("userId")
+            if user_id and reply_token and re.search(r"吃過藥|吃藥了嗎|吃藥了沒|服藥紀錄|用藥紀錄|今天.*(藥|服用)|我.*(吃|服用).*(藥|了嗎)", message):
+                try:
+                    reply_line_messages(reply_token, [build_today_medication_card(user_id)])
+                except Exception as exc:
+                    print(f"今日用藥狀態回覆失敗：{exc}", flush=True)
+            elif reply_token:
+                try:
+                    reply_line(reply_token, "可以問我「我今天吃過藥了嗎？」查看今天各時段的藥物與確認狀態。")
+                except Exception as exc:
+                    print(f"LINE 文字訊息回覆失敗：{exc}", flush=True)
+        elif event_type == "postback":
+            reply_token = event.get("replyToken")
+            user_id = (event.get("source") or {}).get("userId")
+            params = parse_qs((event.get("postback") or {}).get("data", ""))
+            if params.get("action", [""])[0] == "med_taken" and user_id and reply_token:
+                med_date = params.get("date", [""])[0]
+                slot = params.get("slot", [""])[0]
+                if med_date and slot in ("breakfast", "lunch", "dinner", "bedtime"):
+                    with db_connect() as conn:
+                        result = conn.execute(
+                            "INSERT OR IGNORE INTO medication_confirmations(user_id,med_date,slot,confirmed_at) VALUES(?,?,?,?)",
+                            (user_id, med_date, slot, datetime.now(APP_TIMEZONE).isoformat()),
+                        )
+                    label = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐", "bedtime": "睡前"}[slot]
+                    try:
+                        reply_line(reply_token, f"✅ 已記錄{med_date}「{label}」用藥確認。請依藥袋或藥師指示服用。")
+                        print(f"用藥確認已記錄：slot={slot} {'新增' if result.rowcount else '已存在'}", flush=True)
+                    except Exception as exc:
+                        print(f"用藥確認回覆失敗：{exc}", flush=True)
+            elif params.get("action", [""])[0] in ("confirm_ocr", "discard_ocr") and user_id and reply_token:
+                action = params["action"][0]
+                draft_id = params.get("draft_id", [""])[0]
+                with db_connect() as conn:
+                    draft = conn.execute("SELECT prescription_json FROM ocr_drafts WHERE id=? AND user_id=?", (draft_id,user_id)).fetchone()
+                    if draft and action == "confirm_ocr":
+                        row = conn.execute("SELECT payload FROM user_data WHERE user_id=?", (user_id,)).fetchone()
+                        payload = json.loads(row["payload"]) if row else {}
+                        prescriptions = payload.get("mm_usr_prescriptions_v1", [])
+                        prescriptions.append(json.loads(draft["prescription_json"]))
+                        payload["mm_usr_prescriptions_v1"] = prescriptions[-100:]
+                        conn.execute("INSERT INTO user_data(user_id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at", (user_id,json.dumps(payload,ensure_ascii=False),datetime.now(APP_TIMEZONE).isoformat()))
+                    if draft:
+                        conn.execute("DELETE FROM ocr_drafts WHERE id=? AND user_id=?", (draft_id,user_id))
+                if not draft:
+                    reply_line(reply_token, "這份辨識草稿已不存在，請重新傳送照片。")
+                elif action == "confirm_ocr":
+                    reply_line(reply_token, "✅ 已將確認過的藥單新增到 LIFF「我的藥單」；原有藥單已保留。")
+                    print("使用者確認 OCR 草稿並新增藥單", flush=True)
+                else:
+                    reply_line(reply_token, "已取消儲存，原有藥單沒有變更。")
+        elif event_type in ("follow", "message"):
+            reply_token = event.get("replyToken")
+            if reply_token:
+                try:
+                    reply_line(reply_token, "歡迎使用用藥小幫手！可直接在聊天室傳送藥袋照片；我會先顯示辨識內容，經您確認後才新增到藥單。")
+                except Exception as exc:
+                    print(f"LINE 歡迎訊息失敗：{exc}", flush=True)
+
+
+def recognize_prescription_image(image_bytes: bytes) -> tuple[int, dict]:
+    if cv2 is None or np is None or pytesseract is None:
+        return 503, {"error": "伺服器缺少 OCR Python 套件，請安裝 requirements.txt 後重啟。"}
+    configure_tesseract()
+    try:
+        processed = preprocess_prescription_image(image_bytes)
+        project_tessdata = BASE_DIR / ".pydeps" / "tessdata"
+        if all((project_tessdata / f"{language}.traineddata").is_file() for language in ("chi_tra", "eng")):
+            os.environ["TESSDATA_PREFIX"] = str(project_tessdata)
+        available_languages = pytesseract.get_languages(config="")
+        if "chi_tra" not in available_languages:
+            return 503, {"error": "Tesseract 尚未安裝繁體中文 chi_tra 語言資料。"}
+        has_eng = "eng" in available_languages
+        rows_primary = extract_spatial_rows(processed, lang="chi_tra", config="--oem 1 --psm 6")
+        table_rows = extract_table_medications_from_layout(processed, rows_primary, rows_primary, has_eng=has_eng)
+        raw_text = "\n".join(r["text"] for r in rows_primary if r["text"].strip())
+        prescription, warnings = parse_prescription_text(raw_text, table_rows=table_rows)
+        if not prescription.get("medications"):
+            fallback_lang = "chi_tra+eng" if has_eng else "chi_tra"
+            sparse_text = pytesseract.image_to_string(processed, lang=fallback_lang, config="--oem 1 --psm 11")
+            if sparse_text.strip():
+                raw_text = f"{raw_text}\n{sparse_text.strip()}"
+                prescription, warnings = parse_prescription_text(raw_text, table_rows=None)
+        return 200, {"status": "ok", "rawText": raw_text, "prescription": prescription, "warnings": warnings}
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    except Exception as exc:
+        message = str(exc)
+        if "Tesseract" in type(exc).__name__ or "tessdata" in message.lower():
+            message = "找不到 Tesseract 執行檔或繁體中文語言包。請依 README 安裝 OCR 元件後重試。"
+        return 503, {"error": f"藥袋辨識失敗：{message}"}
 
 
 def configure_tesseract():
@@ -842,6 +1384,29 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/health":
             self.send_json(200, {"status": "ok"})
             return
+        if parsed.path == "/api/data":
+            user_id = authorized_user(self)
+            if not user_id:
+                print("LIFF 資料讀取驗證失敗；請檢查 LIFF openid scope 與 LINE_CHANNEL_ID", flush=True)
+                self.send_json(401, {"error": "LIFF 登入驗證失敗，請重新開啟頁面。"})
+                return
+            with db_connect() as conn:
+                row = conn.execute("SELECT payload FROM user_data WHERE user_id=?", (user_id,)).fetchone()
+            print(f"LIFF 資料讀取成功：{'已有資料' if row else '尚無雲端資料'}", flush=True)
+            self.send_json(200, json.loads(row["payload"]) if row else {})
+            return
+        if parsed.path == "/api/medication-confirmations":
+            user_id = authorized_user(self)
+            if not user_id:
+                self.send_json(401, {"error": "LIFF 登入驗證失敗，請重新開啟頁面。"})
+                return
+            with db_connect() as conn:
+                rows = conn.execute(
+                    "SELECT med_date,slot,confirmed_at FROM medication_confirmations WHERE user_id=? ORDER BY med_date DESC, confirmed_at DESC LIMIT 100",
+                    (user_id,),
+                ).fetchall()
+            self.send_json(200, {"records": [dict(row) for row in rows]})
+            return
         if parsed.path == "/api/tts":
             self.handle_tts(parsed.query)
             return
@@ -849,6 +1414,47 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/callback":
+            if not LINE_CHANNEL_SECRET or not LINE_CHANNEL_ACCESS_TOKEN:
+                self.send_json(503, {"error": "尚未設定 LINE Channel credentials。"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1_000_000:
+                    self.send_json(400, {"error": "Webhook body 大小無效。"})
+                    return
+                body = self.rfile.read(length)
+                signature = self.headers.get("X-Line-Signature", "")
+                expected = base64.b64encode(hmac.new(LINE_CHANNEL_SECRET.encode(), body, hashlib.sha256).digest()).decode()
+                if not hmac.compare_digest(signature, expected):
+                    self.send_json(400, {"error": "Invalid LINE signature"})
+                    return
+                events = json.loads(body).get("events", [])
+                threading.Thread(target=process_line_events, args=(events,), daemon=True, name="line-webhook-events").start()
+                self.send_json(200, {"status": "ok"})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.send_json(400, {"error": f"Webhook JSON 無效：{exc}"})
+            return
+        if parsed.path == "/api/data":
+            user_id = authorized_user(self)
+            if not user_id:
+                print("LIFF 資料儲存驗證失敗；請檢查 LIFF openid scope 與 LINE_CHANNEL_ID", flush=True)
+                self.send_json(401, {"error": "LIFF 登入驗證失敗，請重新開啟頁面。"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 2_000_000:
+                    raise ValueError("資料大小不正確")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("資料格式不正確")
+                with db_connect() as conn:
+                    conn.execute("INSERT INTO user_data(user_id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at", (user_id, json.dumps(payload, ensure_ascii=False), datetime.utcnow().isoformat()))
+                print(f"LIFF 資料已儲存；欄位：{', '.join(payload.keys()) or '空'}", flush=True)
+                self.send_json(200, {"status": "saved"})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.send_json(400, {"error": f"無法儲存資料：{exc}"})
+            return
         if parsed.path != "/api/ocr":
             self.send_error(404)
             return
@@ -874,12 +1480,6 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def handle_ocr(self, request_body: bytes):
-        if cv2 is None or np is None or pytesseract is None:
-            self.send_json(503, {
-                "error": "伺服器缺少 OCR Python 套件；請安裝 requirements.txt 後重新啟動。"
-            })
-            return
-
         content_type = self.headers.get("Content-Type", "")
         mime_message = BytesParser(policy=policy.default).parsebytes(
             f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + request_body
@@ -897,56 +1497,8 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": "沒有收到藥袋圖片。"})
             return
 
-        configure_tesseract()
-
-        try:
-            processed = preprocess_prescription_image(image_bytes)
-            project_tessdata = BASE_DIR / ".pydeps" / "tessdata"
-            tessdata_config = ""
-            has_project_languages = all(
-                (project_tessdata / f"{language}.traineddata").is_file()
-                for language in ("chi_tra", "eng")
-            )
-            if has_project_languages:
-                os.environ["TESSDATA_PREFIX"] = str(project_tessdata)
-
-            available_languages = pytesseract.get_languages(config="")
-            if "chi_tra" not in available_languages:
-                self.send_json(503, {
-                    "error": "Tesseract 尚未安裝繁體中文 chi_tra 語言資料。請安裝 Tesseract OCR 與繁體中文語言包後重試。"
-                })
-                return
-
-            has_eng = "eng" in available_languages
-
-            # 單次全頁 chi_tra 2D 空間讀取（中文準確率最高，且在 0.1 vCPU 免費雲端不會逾時）
-            rows_primary = extract_spatial_rows(processed, lang="chi_tra", config="--oem 1 --psm 6")
-            table_rows = extract_table_medications_from_layout(processed, rows_primary, rows_primary, has_eng=has_eng)
-
-            raw_text = "\n".join(r["text"] for r in rows_primary if r["text"].strip())
-            prescription, warnings = parse_prescription_text(raw_text, table_rows=table_rows)
-
-            # 若單次 psm 6 未抓到藥品，再補跑一次稀疏排版（psm 11）救援
-            if not prescription.get("medications"):
-                fallback_lang = "chi_tra+eng" if has_eng else "chi_tra"
-                sparse_text = pytesseract.image_to_string(processed, lang=fallback_lang, config="--oem 1 --psm 11")
-                if sparse_text.strip():
-                    raw_text = f"{raw_text}\n{sparse_text.strip()}"
-                    prescription, warnings = parse_prescription_text(raw_text, table_rows=None)
-
-            self.send_json(200, {
-                "status": "ok",
-                "rawText": raw_text,
-                "prescription": prescription,
-                "warnings": warnings,
-            })
-        except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
-        except Exception as exc:
-            message = str(exc)
-            if "Tesseract" in type(exc).__name__ or "tessdata" in message.lower():
-                message = "找不到 Tesseract 執行檔或繁體中文語言包。請依 README 安裝 OCR 元件後重試。"
-            self.send_json(503, {"error": f"藥袋辨識失敗：{message}"})
+        status, result = recognize_prescription_image(image_bytes)
+        self.send_json(status, result)
 
     def handle_tts(self, query_string: str):
         params = parse_qs(query_string)
@@ -979,6 +1531,9 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
 
 
 def main():
+    init_data_db()
+    verify_line_access_token()
+    threading.Thread(target=reminder_scheduler, daemon=True, name="reminder-scheduler").start()
     port = int(os.environ.get("PORT", "8765"))
     server = ThreadingHTTPServer(("0.0.0.0", port), MedHelperHandler)
     print(f"用藥小幫手伺服器已啟動：http://localhost:{port}/ (微軟 Edge-TTS: {DEFAULT_VOICE})")
