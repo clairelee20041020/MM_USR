@@ -23,6 +23,10 @@
     calendarYear: new Date().getFullYear(),
     calendarMonth: new Date().getMonth(), // 0-indexed
     selectedCalendarDate: null,
+    medicationHistory: [],
+    medicationHistoryDate: null,
+    medicationHistoryYear: new Date().getFullYear(),
+    medicationHistoryMonth: new Date().getMonth(),
     suppressDayClickUntil: 0
   };
 
@@ -77,6 +81,8 @@
     } else if (pageName === 'med-reminders') {
       state.medReminders = deepClone(Data.getMedReminders());
       renderMedRemindersPage();
+    } else if (pageName === 'medication-history') {
+      renderMedicationHistory();
     } else if (pageName === 'followup') {
       const now = new Date();
       state.followups = deepClone(Data.getFollowups());
@@ -554,10 +560,120 @@
   }
 
   function initMedRemindersEvents() {
-    document.getElementById('saveMedRemindersBtn').addEventListener('click', () => {
-      Data.saveMedReminders(state.medReminders);
-      showSnackbar('已儲存個人用藥提醒時間');
+    document.getElementById('saveMedRemindersBtn').addEventListener('click', async () => {
+      const synced = await Data.saveMedReminders(state.medReminders);
+      showSnackbar(synced
+        ? '提醒時間已儲存，LINE 推播伺服器已收到設定'
+        : '時間已存在此裝置；請從 LINE LIFF 儲存，才能同步並收到提醒');
     });
+  }
+
+  async function renderMedicationHistory() {
+    const container = document.getElementById('medicationHistoryList');
+    container.innerHTML = '<p class="page-subtitle">讀取中…</p>';
+    try {
+      state.medicationHistory = await Data.getMedicationConfirmations();
+      if (!state.medicationHistory.length) {
+        container.replaceChildren();
+        const empty = document.createElement('p');
+        empty.className = 'page-subtitle';
+        empty.textContent = '目前沒有服藥確認紀錄。收到 LINE 提醒後，按「我已服用」就會記錄在這裡。';
+        container.appendChild(empty);
+        renderMedicationHistoryCalendar();
+        return;
+      }
+      const today = Data.formatDateKey(new Date());
+      state.medicationHistoryDate = state.medicationHistory.some((r) => r.med_date === today)
+        ? today : state.medicationHistory[0].med_date;
+      const newest = new Date(state.medicationHistoryDate);
+      state.medicationHistoryYear = newest.getFullYear();
+      state.medicationHistoryMonth = newest.getMonth();
+      renderMedicationHistoryCalendar();
+    } catch (error) {
+      container.replaceChildren();
+      const message = document.createElement('p');
+      message.className = 'page-subtitle';
+      message.textContent = error.message || '目前無法讀取服藥紀錄。';
+      container.appendChild(message);
+    }
+  }
+
+  function renderMedicationHistoryCalendar() {
+    const grid = document.getElementById('medHistoryCalendarGrid');
+    const label = document.getElementById('medHistoryMonthLabel');
+    const detailLabel = document.getElementById('medHistorySelectedDate');
+    const container = document.getElementById('medicationHistoryList');
+    if (!grid) return;
+    label.textContent = `${state.medicationHistoryYear}年${state.medicationHistoryMonth + 1}月`;
+    grid.replaceChildren();
+    const start = new Date(state.medicationHistoryYear, state.medicationHistoryMonth, 1).getDay();
+    const count = new Date(state.medicationHistoryYear, state.medicationHistoryMonth + 1, 0).getDate();
+    const recordedDates = new Set(state.medicationHistory.map((r) => r.med_date));
+    for (let i = 0; i < start; i++) {
+      const blank = document.createElement('span');
+      blank.className = 'cal-day-btn other-month';
+      grid.appendChild(blank);
+    }
+    for (let day = 1; day <= count; day++) {
+      const date = `${state.medicationHistoryYear}-${String(state.medicationHistoryMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cal-day-btn';
+      button.textContent = String(day);
+      if (recordedDates.has(date)) button.classList.add('has-reminder');
+      if (date === state.medicationHistoryDate) button.classList.add('is-selected');
+      button.setAttribute('aria-label', `${date}${recordedDates.has(date) ? '有服藥紀錄' : ''}`);
+      button.addEventListener('click', () => {
+        state.medicationHistoryDate = date;
+        renderMedicationHistoryCalendar();
+      });
+      grid.appendChild(button);
+    }
+    document.getElementById('medHistoryPrevMonth').onclick = () => shiftMedicationHistoryMonth(-1);
+    document.getElementById('medHistoryNextMonth').onclick = () => shiftMedicationHistoryMonth(1);
+    detailLabel.textContent = state.medicationHistoryDate ? `${state.medicationHistoryDate} 服藥紀錄` : '請選擇日期';
+    container.replaceChildren();
+    const dayRecords = state.medicationHistory.filter((r) => r.med_date === state.medicationHistoryDate);
+    if (!dayRecords.length) {
+      const empty = document.createElement('p');
+      empty.className = 'reminder-empty-hint';
+      empty.textContent = '這天沒有服藥確認紀錄';
+      container.appendChild(empty);
+      return;
+    }
+      const labels = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', bedtime: '睡前' };
+      const slotOrder = { breakfast: 0, lunch: 1, dinner: 2, bedtime: 3 };
+      dayRecords.sort((a, b) => (slotOrder[a.slot] ?? 99) - (slotOrder[b.slot] ?? 99));
+      const list = document.createElement('ul');
+      list.className = 'medication-checklist';
+      dayRecords.forEach((record) => {
+          const item = document.createElement('li');
+          item.className = 'medication-checklist-item';
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.checked = true;
+          checkbox.disabled = true;
+          checkbox.setAttribute('aria-label', `${labels[record.slot] || record.slot}已確認服用`);
+          const label = document.createElement('span');
+          label.className = 'medication-checklist-label';
+          label.textContent = `${labels[record.slot] || record.slot}已確認服用`;
+          const timestamp = new Date(record.confirmed_at);
+          const timeText = Number.isNaN(timestamp.getTime())
+            ? '確認時間未知'
+            : `確認時間：${timestamp.toLocaleString('zh-TW', { hour12: false })}`;
+          item.title = timeText;
+          item.setAttribute('aria-label', `${label.textContent}，${timeText}`);
+          item.append(checkbox, label);
+          list.appendChild(item);
+      });
+      container.appendChild(list);
+  }
+
+  function shiftMedicationHistoryMonth(delta) {
+    const date = new Date(state.medicationHistoryYear, state.medicationHistoryMonth + delta, 1);
+    state.medicationHistoryYear = date.getFullYear();
+    state.medicationHistoryMonth = date.getMonth();
+    renderMedicationHistoryCalendar();
   }
 
   // ==================== Page 7: 定期回診提醒（收合式新增 + 滑輪日期 + 左右滑動日曆） ====================
@@ -759,7 +875,7 @@
       row.innerHTML = `
         <div class="reminder-chip-info">
           <span class="reminder-chip-title">${escapeHtml(item.prescriptionTitle)} 回診</span>
-          <span class="reminder-chip-date">${item.date}</span>
+          <span class="reminder-chip-date">${item.date}${item.time ? `・${escapeHtml(item.time)}` : item.timeRange && item.timeRange !== '未指定' ? `・${escapeHtml(item.timeRange)}` : '・時間未定'}</span>
         </div>
         <button type="button" class="record-delete-btn" data-delete-followup="${item.id}" aria-label="刪除此提醒">
           <span class="material-symbols-rounded">delete_outline</span>
@@ -813,11 +929,17 @@
       const m = Number(monthWheel.value);
       const d = Number(dayWheel.value);
       const dateStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const appointmentTime = document.getElementById('followupTimeSelect').value;
+      if (!appointmentTime) {
+        showSnackbar('請設定看診時間');
+        return;
+      }
 
       const newReminder = {
         id: `fu-${Date.now()}`,
         prescriptionTitle,
-        date: dateStr
+        date: dateStr,
+        time: appointmentTime
       };
 
       state.followups.push(newReminder);
@@ -831,7 +953,7 @@
       // Collapse panel back up after confirmation
       setFollowupFormOpen(false);
       renderCalendar();
-      showSnackbar(`已建立 ${dateStr}「${prescriptionTitle}」回診提醒`);
+      showSnackbar(`已建立 ${dateStr} ${appointmentTime}「${prescriptionTitle}」回診提醒（提前 4 小時通知）`);
     });
 
     // Calendar year/month dropdown selectors
@@ -961,8 +1083,24 @@
 
   async function initLiffSafely() {
     if (typeof window.liff === 'undefined') return;
+    // LINE OAuth will reject localhost HTTP redirect URLs. Keep local browser
+    // preview usable; use an HTTPS tunnel when testing LIFF authentication.
+    if (['localhost', '127.0.0.1'].includes(window.location.hostname)) return;
     try {
       await window.liff.init({ liffId: LIFF_ID });
+      if (!window.liff.isLoggedIn()) {
+        window.liff.login({ redirectUri: window.location.href });
+        return;
+      }
+      const idToken = window.liff.getIDToken();
+      const lineUserId = window.liff.getDecodedIDToken()?.sub;
+      if (idToken && await Data.connectBackend(idToken, lineUserId)) {
+        state.allergiesData = deepClone(Data.getAllergies());
+        state.familyData = deepClone(Data.getFamilyHistory());
+        state.medReminders = deepClone(Data.getMedReminders());
+        state.followups = deepClone(Data.getFollowups());
+        navigateTo(resolveInitialPageFromUrl());
+      }
       // liff.init 完成後網址可能從 ?liff.state=... 展開成 ?page=...，再檢查一次確保直達目標頁
       const targetPage = resolveInitialPageFromUrl();
       if (targetPage && targetPage !== state.currentPage) {

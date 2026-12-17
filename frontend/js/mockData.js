@@ -33,6 +33,40 @@ window.MedHelperData = (() => {
     MED_REMINDERS: 'mm_usr_med_reminders_v1',
     FOLLOWUPS: 'mm_usr_followups_v1'
   };
+  let apiToken = null;
+  let userScope = '';
+  let saveTimer = null;
+  let pendingSyncResolve = null;
+  const scopedKey = (key) => userScope ? `${key}:${userScope}` : key;
+
+  function syncToServer() {
+    if (!apiToken) return Promise.resolve(false);
+    clearTimeout(saveTimer);
+    if (pendingSyncResolve) pendingSyncResolve(false);
+    return new Promise((resolve) => {
+      pendingSyncResolve = resolve;
+      saveTimer = setTimeout(async () => {
+        pendingSyncResolve = null;
+        const payload = {};
+        Object.values(STORAGE_KEYS).forEach((key) => {
+          const raw = localStorage.getItem(scopedKey(key));
+          if (raw !== null) payload[key] = JSON.parse(raw);
+        });
+        try {
+          const response = await fetch('/api/data', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiToken}` },
+            body: JSON.stringify(payload)
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          resolve(true);
+        } catch (error) {
+          console.warn('雲端資料同步失敗，已保留在本機：', error);
+          resolve(false);
+        }
+      }, 250);
+    });
+  }
 
   const MOCK_PRESCRIPTIONS = [
     {
@@ -195,7 +229,7 @@ window.MedHelperData = (() => {
 
   function loadJson(key, fallback) {
     try {
-      const raw = localStorage.getItem(key);
+      const raw = localStorage.getItem(scopedKey(key));
       return raw ? JSON.parse(raw) : fallback;
     } catch {
       return fallback;
@@ -204,10 +238,11 @@ window.MedHelperData = (() => {
 
   function saveJson(key, value) {
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      localStorage.setItem(scopedKey(key), JSON.stringify(value));
     } catch (err) {
       console.warn('無法寫入 localStorage:', err);
     }
+    return syncToServer();
   }
 
   function formatDateKey(date) {
@@ -230,6 +265,50 @@ window.MedHelperData = (() => {
   }
 
   return {
+    async connectBackend(token, userId) {
+      apiToken = token;
+      userScope = String(userId || '');
+      try {
+        const response = await fetch('/api/data', { headers: { Authorization: `Bearer ${apiToken}` } });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const remote = await response.json();
+        let migratedLocalData = false;
+        Object.values(STORAGE_KEYS).forEach((key) => {
+          if (Object.prototype.hasOwnProperty.call(remote, key)) {
+            localStorage.setItem(scopedKey(key), JSON.stringify(remote[key]));
+            return;
+          }
+
+          // Older versions stored data without a LINE user suffix. Preserve it
+          // when the server has no value for this key instead of showing an
+          // empty account-scoped list after LIFF login.
+          const scopedValue = localStorage.getItem(scopedKey(key));
+          const legacyValue = localStorage.getItem(key);
+          if (scopedValue === null && legacyValue !== null) {
+            localStorage.setItem(scopedKey(key), legacyValue);
+            migratedLocalData = true;
+          } else if (scopedValue !== null) {
+            // The server is missing this field; upload the existing scoped
+            // copy too so the reminder scheduler can read the same data.
+            migratedLocalData = true;
+          }
+        });
+        if (migratedLocalData || Object.keys(remote).length === 0) await syncToServer();
+        return true;
+      } catch (error) {
+        apiToken = null;
+        console.warn('無法連線雲端資料，將以本機模式使用：', error);
+        return false;
+      }
+    },
+    async getMedicationConfirmations() {
+      if (!apiToken) throw new Error('請從 LINE LIFF 登入後查看服藥紀錄。');
+      const response = await fetch('/api/medication-confirmations', {
+        headers: { Authorization: `Bearer ${apiToken}` }
+      });
+      if (!response.ok) throw new Error(`讀取服藥紀錄失敗（HTTP ${response.status}）`);
+      return (await response.json()).records || [];
+    },
     getPrescriptions() {
       return loadJson(STORAGE_KEYS.PRESCRIPTIONS, MOCK_PRESCRIPTIONS);
     },
@@ -296,7 +375,7 @@ window.MedHelperData = (() => {
       });
     },
     saveMedReminders(data) {
-      saveJson(STORAGE_KEYS.MED_REMINDERS, data);
+      return saveJson(STORAGE_KEYS.MED_REMINDERS, data);
     },
     getFollowups() {
       return loadJson(STORAGE_KEYS.FOLLOWUPS, getDefaultFollowups());

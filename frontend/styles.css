@@ -575,6 +575,53 @@ body {
   transform: scale(0.97);
 }
 
+.medication-history-day {
+  grid-column: 1 / -1;
+  padding: 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+
+.medication-history-date {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.medication-checklist {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.medication-checklist-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  cursor: help;
+}
+
+.medication-checklist-item:hover,
+.medication-checklist-item:focus-within {
+  background: var(--md-sys-color-surface-container);
+}
+
+.medication-checklist-item input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--md-sys-color-primary);
+}
+
+.medication-checklist-label {
+  font-size: 0.98rem;
+}
+
 .prescription-thumb-open {
   width: 100%;
   margin-top: 0;

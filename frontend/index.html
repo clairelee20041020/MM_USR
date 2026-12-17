@@ -114,6 +114,14 @@
             <span class="nav-card-subtitle">設定個人作息，制定專屬用藥通知</span>
           </button>
 
+          <button type="button" class="m3-nav-card m3-nav-card-wide tone-sage" data-navigate="medication-history">
+            <div class="nav-card-top">
+              <span class="nav-card-title">服藥紀錄</span>
+              <span class="nav-card-icon-wrap"><span class="material-symbols-rounded">task_alt</span></span>
+            </div>
+            <span class="nav-card-subtitle">查看已確認服用的日期與時段</span>
+          </button>
+
           <!-- 定期回診提醒 -->
           <button type="button" class="m3-nav-card m3-nav-card-wide tone-lavender" data-navigate="followup">
             <div class="nav-card-top">
@@ -124,6 +132,28 @@
             </div>
             <span class="nav-card-subtitle">長期處方箋，可以自行修改時間</span>
           </button>
+        </div>
+      </section>
+
+      <section class="page-view" id="page-medication-history" data-page="medication-history">
+        <div class="section-header">
+          <h1 class="page-title">服藥紀錄</h1>
+          <p class="page-subtitle">選擇日期查看已確認的服藥時段</p>
+        </div>
+        <div class="m3-calendar-card">
+          <div class="calendar-toolbar">
+            <strong id="medHistoryMonthLabel" class="page-title"></strong>
+            <div class="calendar-nav-btns">
+              <button type="button" class="cal-icon-btn" id="medHistoryPrevMonth" aria-label="上個月"><span class="material-symbols-rounded">chevron_left</span></button>
+              <button type="button" class="cal-icon-btn" id="medHistoryNextMonth" aria-label="下個月"><span class="material-symbols-rounded">chevron_right</span></button>
+            </div>
+          </div>
+          <div class="calendar-weekdays"><span>週日</span><span>週一</span><span>週二</span><span>週三</span><span>週四</span><span>週五</span><span>週六</span></div>
+          <div class="calendar-days-grid" id="medHistoryCalendarGrid" aria-label="服藥紀錄月曆"></div>
+        </div>
+        <div class="date-reminders-card">
+          <div class="date-reminders-header"><span class="material-symbols-rounded">fact_check</span><span id="medHistorySelectedDate">請選擇日期</span></div>
+          <div class="medication-history-list" id="medicationHistoryList" aria-live="polite"></div>
         </div>
       </section>
 
@@ -315,6 +345,12 @@
                     <span class="material-symbols-rounded wheel-chevron">unfold_more</span>
                   </div>
                 </div>
+              </div>
+
+              <div class="m3-field">
+                <label for="followupTimeSelect">看診時間</label>
+                <input type="time" id="followupTimeSelect" value="09:00" aria-label="選擇看診時間" />
+                <small class="field-helper-text">將在看診時間前 4 小時提醒</small>
               </div>
 
               <div class="followup-form-actions">
