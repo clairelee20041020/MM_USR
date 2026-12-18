@@ -503,7 +503,7 @@ def process_line_events(events: list[dict]):
                     print(f"今日用藥狀態回覆失敗：{exc}", flush=True)
             elif reply_token:
                 try:
-                    reply_line(reply_token, "可以問我「我今天吃過藥了嗎？」查看今天各時段的藥物與確認狀態。")
+                    reply_line(reply_token, "忘記如何使用？傳送「使用」查看使用指南")
                 except Exception as exc:
                     print(f"LINE 文字訊息回覆失敗：{exc}", flush=True)
         elif event_type == "postback":
@@ -546,13 +546,6 @@ def process_line_events(events: list[dict]):
                     print("使用者確認 OCR 草稿並新增藥單", flush=True)
                 else:
                     reply_line(reply_token, "已取消儲存，原有藥單沒有變更。")
-        elif event_type in ("follow", "message"):
-            reply_token = event.get("replyToken")
-            if reply_token:
-                try:
-                    reply_line(reply_token, "歡迎使用用藥小幫手！可直接在聊天室傳送藥袋照片；我會先顯示辨識內容，經您確認後才新增到藥單。")
-                except Exception as exc:
-                    print(f"LINE 歡迎訊息失敗：{exc}", flush=True)
 
 
 def recognize_prescription_image(image_bytes: bytes, mode: str = "accurate") -> tuple[int, dict]:
