@@ -616,28 +616,70 @@
     });
   }
 
+  function formatDateTimeHM(isoString, fallbackDate = '') {
+    if (!isoString) return fallbackDate ? `${fallbackDate} --:--` : '時間未知';
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return fallbackDate ? `${fallbackDate} --:--` : '時間未知';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${y}-${m}-${day} ${hh}:${mm}`;
+  }
+
+  function syncMedicationHistoryPickers() {
+    const nowYear = new Date().getFullYear();
+    const calYear = document.getElementById('medHistoryYearSelect');
+    const calMonth = document.getElementById('medHistoryMonthSelect');
+    const jumpYear = document.getElementById('medHistoryJumpYear');
+    const jumpMonth = document.getElementById('medHistoryJumpMonth');
+    const jumpDay = document.getElementById('medHistoryJumpDay');
+    if (!calYear || !calMonth || !jumpYear || !jumpMonth || !jumpDay) return;
+
+    const minY = Math.min(nowYear - 5, state.medicationHistoryYear - 1);
+    const maxY = Math.max(nowYear + 5, state.medicationHistoryYear + 1);
+    let yHtml = '';
+    for (let y = minY; y <= maxY; y++) {
+      yHtml += `<option value="${y}" ${y === state.medicationHistoryYear ? 'selected' : ''}>${y}年</option>`;
+    }
+    calYear.innerHTML = yHtml;
+    populateMonthOptions(calMonth, state.medicationHistoryMonth + 1);
+
+    const activeDateStr = state.medicationHistoryDate || Data.formatDateKey(new Date());
+    const [sy, sm, sd] = activeDateStr.split('-').map(Number);
+    let jyHtml = '';
+    for (let y = minY; y <= maxY; y++) {
+      jyHtml += `<option value="${y}" ${y === sy ? 'selected' : ''}>${y}年</option>`;
+    }
+    jumpYear.innerHTML = jyHtml;
+    populateMonthOptions(jumpMonth, sm);
+    const maxDay = getDaysInMonth(sy, sm);
+    const clampedDay = Math.min(sd, maxDay);
+    let jdHtml = '';
+    for (let d = 1; d <= maxDay; d++) {
+      jdHtml += `<option value="${d}" ${d === clampedDay ? 'selected' : ''}>${d}日</option>`;
+    }
+    jumpDay.innerHTML = jdHtml;
+  }
+
   async function renderMedicationHistory() {
+    const now = new Date();
+    const today = Data.formatDateKey(now);
+    state.medicationHistoryYear = now.getFullYear();
+    state.medicationHistoryMonth = now.getMonth();
+    // 預設顯示今天（小綠框），未點選時不強迫塗紅；點選後變紅色滿框
+    state.medicationHistoryDate = null;
+
     const container = document.getElementById('medicationHistoryList');
     container.innerHTML = '<p class="page-subtitle">讀取中…</p>';
+    renderMedicationHistoryCalendar();
     try {
       state.medicationHistory = await Data.getMedicationConfirmations();
-      if (!state.medicationHistory.length) {
-        container.replaceChildren();
-        const empty = document.createElement('p');
-        empty.className = 'page-subtitle';
-        empty.textContent = '目前沒有服藥確認紀錄。收到 LINE 提醒後，按「我已服用」就會記錄在這裡。';
-        container.appendChild(empty);
-        renderMedicationHistoryCalendar();
-        return;
-      }
-      const today = Data.formatDateKey(new Date());
-      state.medicationHistoryDate = state.medicationHistory.some((r) => r.med_date === today)
-        ? today : state.medicationHistory[0].med_date;
-      const newest = new Date(state.medicationHistoryDate);
-      state.medicationHistoryYear = newest.getFullYear();
-      state.medicationHistoryMonth = newest.getMonth();
       renderMedicationHistoryCalendar();
     } catch (error) {
+      state.medicationHistory = [];
+      renderMedicationHistoryCalendar();
       container.replaceChildren();
       const message = document.createElement('p');
       message.className = 'page-subtitle';
@@ -646,42 +688,69 @@
     }
   }
 
-  function renderMedicationHistoryCalendar() {
+  function renderMedicationHistoryCalendar(slideDirection = null) {
     const grid = document.getElementById('medHistoryCalendarGrid');
-    const label = document.getElementById('medHistoryMonthLabel');
     const detailLabel = document.getElementById('medHistorySelectedDate');
     const container = document.getElementById('medicationHistoryList');
     if (!grid) return;
-    label.textContent = `${state.medicationHistoryYear}年${state.medicationHistoryMonth + 1}月`;
-    grid.replaceChildren();
-    const start = new Date(state.medicationHistoryYear, state.medicationHistoryMonth, 1).getDay();
-    const count = new Date(state.medicationHistoryYear, state.medicationHistoryMonth + 1, 0).getDate();
-    const recordedDates = new Set(state.medicationHistory.map((r) => r.med_date));
-    for (let i = 0; i < start; i++) {
-      const blank = document.createElement('span');
-      blank.className = 'cal-day-btn other-month';
-      grid.appendChild(blank);
+
+    syncMedicationHistoryPickers();
+
+    grid.classList.remove('slide-left', 'slide-right');
+    if (slideDirection) {
+      void grid.offsetWidth;
+      grid.classList.add(slideDirection === 'left' ? 'slide-left' : 'slide-right');
     }
-    for (let day = 1; day <= count; day++) {
-      const date = `${state.medicationHistoryYear}-${String(state.medicationHistoryMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+    grid.replaceChildren();
+    const year = state.medicationHistoryYear;
+    const month = state.medicationHistoryMonth;
+    const startWeekday = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const prevMonthDays = new Date(year, month, 0).getDate();
+    const todayKey = Data.formatDateKey(new Date());
+
+    function makeDayBtn(dateObj, isOtherMonth) {
+      const dateKey = Data.formatDateKey(dateObj);
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'cal-day-btn';
-      button.textContent = String(day);
-      if (recordedDates.has(date)) button.classList.add('has-reminder');
-      if (date === state.medicationHistoryDate) button.classList.add('is-selected');
-      button.setAttribute('aria-label', `${date}${recordedDates.has(date) ? '有服藥紀錄' : ''}`);
+      button.textContent = String(dateObj.getDate());
+      if (isOtherMonth) button.classList.add('other-month');
+      if (dateKey === todayKey) button.classList.add('is-today');
+      // 過去日期就算有服藥紀錄也不標示；只有使用者點選的日期變成紅色滿框
+      if (dateKey === state.medicationHistoryDate) button.classList.add('is-selected-fill');
+      button.setAttribute('aria-label', `${dateKey}${dateKey === todayKey ? '（今天）' : ''}`);
       button.addEventListener('click', () => {
-        state.medicationHistoryDate = date;
+        if (Date.now() < state.suppressDayClickUntil) return;
+        if (isOtherMonth) {
+          state.medicationHistoryYear = dateObj.getFullYear();
+          state.medicationHistoryMonth = dateObj.getMonth();
+        }
+        state.medicationHistoryDate = dateKey;
         renderMedicationHistoryCalendar();
       });
-      grid.appendChild(button);
+      return button;
     }
-    document.getElementById('medHistoryPrevMonth').onclick = () => shiftMedicationHistoryMonth(-1);
-    document.getElementById('medHistoryNextMonth').onclick = () => shiftMedicationHistoryMonth(1);
-    detailLabel.textContent = state.medicationHistoryDate ? `${state.medicationHistoryDate} 服藥紀錄` : '請選擇日期';
+
+    for (let i = startWeekday - 1; i >= 0; i--) {
+      grid.appendChild(makeDayBtn(new Date(year, month - 1, prevMonthDays - i), true));
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      grid.appendChild(makeDayBtn(new Date(year, month, day), false));
+    }
+    const totalCells = startWeekday + daysInMonth;
+    const remainder = totalCells % 7;
+    if (remainder !== 0) {
+      for (let day = 1; day <= 7 - remainder; day++) {
+        grid.appendChild(makeDayBtn(new Date(year, month + 1, day), true));
+      }
+    }
+
+    const activeDate = state.medicationHistoryDate || todayKey;
+    detailLabel.textContent = `${activeDate} 服藥紀錄`;
     container.replaceChildren();
-    const dayRecords = state.medicationHistory.filter((r) => r.med_date === state.medicationHistoryDate);
+    const dayRecords = (state.medicationHistory || []).filter((r) => r.med_date === activeDate);
     if (!dayRecords.length) {
       const empty = document.createElement('p');
       empty.className = 'reminder-empty-hint';
@@ -689,39 +758,122 @@
       container.appendChild(empty);
       return;
     }
-      const labels = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', bedtime: '睡前' };
-      const slotOrder = { breakfast: 0, lunch: 1, dinner: 2, bedtime: 3 };
-      dayRecords.sort((a, b) => (slotOrder[a.slot] ?? 99) - (slotOrder[b.slot] ?? 99));
-      const list = document.createElement('ul');
-      list.className = 'medication-checklist';
-      dayRecords.forEach((record) => {
-          const item = document.createElement('li');
-          item.className = 'medication-checklist-item';
-          const checkbox = document.createElement('input');
-          checkbox.type = 'checkbox';
-          checkbox.checked = true;
-          checkbox.disabled = true;
-          checkbox.setAttribute('aria-label', `${labels[record.slot] || record.slot}已確認服用`);
-          const label = document.createElement('span');
-          label.className = 'medication-checklist-label';
-          label.textContent = `${labels[record.slot] || record.slot}已確認服用`;
-          const timestamp = new Date(record.confirmed_at);
-          const timeText = Number.isNaN(timestamp.getTime())
-            ? '確認時間未知'
-            : `確認時間：${timestamp.toLocaleString('zh-TW', { hour12: false })}`;
-          item.title = timeText;
-          item.setAttribute('aria-label', `${label.textContent}，${timeText}`);
-          item.append(checkbox, label);
-          list.appendChild(item);
-      });
-      container.appendChild(list);
+
+    const labels = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', bedtime: '睡前' };
+    const slotOrder = { breakfast: 0, lunch: 1, dinner: 2, bedtime: 3 };
+    dayRecords.sort((a, b) => (slotOrder[a.slot] ?? 99) - (slotOrder[b.slot] ?? 99));
+    const list = document.createElement('ul');
+    list.className = 'medication-checklist';
+    dayRecords.forEach((record) => {
+      const item = document.createElement('li');
+      item.className = 'medication-checklist-item';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = true;
+      checkbox.disabled = true;
+      checkbox.setAttribute('aria-label', `${labels[record.slot] || record.slot}已吃藥`);
+      const slotLabel = document.createElement('span');
+      slotLabel.className = 'medication-checklist-label';
+      slotLabel.textContent = `${labels[record.slot] || record.slot}已吃藥`;
+      const timeBadge = document.createElement('span');
+      timeBadge.className = 'medication-checklist-time';
+      timeBadge.textContent = formatDateTimeHM(record.confirmed_at, record.med_date);
+      item.setAttribute('aria-label', `${slotLabel.textContent}，${timeBadge.textContent}`);
+      item.append(checkbox, slotLabel, timeBadge);
+      list.appendChild(item);
+    });
+    container.appendChild(list);
   }
 
   function shiftMedicationHistoryMonth(delta) {
     const date = new Date(state.medicationHistoryYear, state.medicationHistoryMonth + delta, 1);
     state.medicationHistoryYear = date.getFullYear();
     state.medicationHistoryMonth = date.getMonth();
-    renderMedicationHistoryCalendar();
+    renderMedicationHistoryCalendar(delta > 0 ? 'left' : 'right');
+  }
+
+  function initMedicationHistoryEvents() {
+    const calYear = document.getElementById('medHistoryYearSelect');
+    const calMonth = document.getElementById('medHistoryMonthSelect');
+    const todayBtn = document.getElementById('medHistoryTodayBtn');
+    const prevBtn = document.getElementById('medHistoryPrevMonth');
+    const nextBtn = document.getElementById('medHistoryNextMonth');
+    const jumpYear = document.getElementById('medHistoryJumpYear');
+    const jumpMonth = document.getElementById('medHistoryJumpMonth');
+    const jumpDay = document.getElementById('medHistoryJumpDay');
+    const swipeArea = document.getElementById('medHistorySwipeArea');
+    if (!calYear || !swipeArea) return;
+
+    function applyJumpDate() {
+      const y = Number(jumpYear.value);
+      const m = Number(jumpMonth.value);
+      const maxDay = getDaysInMonth(y, m);
+      const d = Math.min(Number(jumpDay.value) || 1, maxDay);
+      state.medicationHistoryYear = y;
+      state.medicationHistoryMonth = m - 1;
+      state.medicationHistoryDate = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      renderMedicationHistoryCalendar();
+    }
+
+    jumpYear.addEventListener('change', applyJumpDate);
+    jumpMonth.addEventListener('change', applyJumpDate);
+    jumpDay.addEventListener('change', applyJumpDate);
+
+    calYear.addEventListener('change', () => {
+      state.medicationHistoryYear = Number(calYear.value);
+      renderMedicationHistoryCalendar();
+    });
+    calMonth.addEventListener('change', () => {
+      state.medicationHistoryMonth = Number(calMonth.value) - 1;
+      renderMedicationHistoryCalendar();
+    });
+    todayBtn.addEventListener('click', () => {
+      const now = new Date();
+      state.medicationHistoryYear = now.getFullYear();
+      state.medicationHistoryMonth = now.getMonth();
+      state.medicationHistoryDate = Data.formatDateKey(now);
+      renderMedicationHistoryCalendar();
+    });
+    prevBtn.addEventListener('click', () => shiftMedicationHistoryMonth(-1));
+    nextBtn.addEventListener('click', () => shiftMedicationHistoryMonth(1));
+
+    // 左右滑動切換月份（觸控＋滑鼠拖曳）
+    let touchStartX = null;
+    let touchStartY = null;
+    swipeArea.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+    swipeArea.addEventListener('touchend', (e) => {
+      if (touchStartX === null || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      touchStartX = null;
+      touchStartY = null;
+      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        shiftMedicationHistoryMonth(dx < 0 ? 1 : -1);
+      }
+    }, { passive: true });
+
+    let mouseDownX = null;
+    let mouseDownY = null;
+    swipeArea.addEventListener('mousedown', (e) => {
+      if (e.target.closest('select, .cal-icon-btn')) return;
+      mouseDownX = e.clientX;
+      mouseDownY = e.clientY;
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (mouseDownX === null) return;
+      const dx = e.clientX - mouseDownX;
+      const dy = e.clientY - mouseDownY;
+      mouseDownX = null;
+      mouseDownY = null;
+      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        state.suppressDayClickUntil = Date.now() + 250;
+        shiftMedicationHistoryMonth(dx < 0 ? 1 : -1);
+      }
+    });
   }
 
   // ==================== Page 7: 定期回診提醒（收合式新增 + 滑輪日期 + 左右滑動日曆） ====================
@@ -1167,6 +1319,7 @@
     initAllergiesEvents();
     initFamilyHistoryEvents();
     initMedRemindersEvents();
+    initMedicationHistoryEvents();
     initFollowupEvents();
     const initialPage = resolveInitialPageFromUrl();
     navigateTo(initialPage);

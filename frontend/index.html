@@ -138,19 +138,63 @@
       <section class="page-view" id="page-medication-history" data-page="medication-history">
         <div class="section-header">
           <h1 class="page-title">服藥紀錄</h1>
-          <p class="page-subtitle">選擇日期查看已確認的服藥時段</p>
+          <p class="page-subtitle">選擇日期查看已確認的服藥時段與時間</p>
         </div>
-        <div class="m3-calendar-card">
-          <div class="calendar-toolbar">
-            <strong id="medHistoryMonthLabel" class="page-title"></strong>
-            <div class="calendar-nav-btns">
-              <button type="button" class="cal-icon-btn" id="medHistoryPrevMonth" aria-label="上個月"><span class="material-symbols-rounded">chevron_left</span></button>
-              <button type="button" class="cal-icon-btn" id="medHistoryNextMonth" aria-label="下個月"><span class="material-symbols-rounded">chevron_right</span></button>
+
+        <!-- 快速日期下拉選單（年 / 月 / 日） -->
+        <div class="med-history-picker-card">
+          <label class="med-history-picker-label">選擇日期</label>
+          <div class="date-wheel-group" aria-label="服藥紀錄日期下拉選單">
+            <div class="wheel-select-wrap">
+              <select id="medHistoryJumpYear" class="wheel-select" aria-label="選擇年份"></select>
+              <span class="material-symbols-rounded wheel-chevron">unfold_more</span>
+            </div>
+            <div class="wheel-select-wrap">
+              <select id="medHistoryJumpMonth" class="wheel-select" aria-label="選擇月份"></select>
+              <span class="material-symbols-rounded wheel-chevron">unfold_more</span>
+            </div>
+            <div class="wheel-select-wrap">
+              <select id="medHistoryJumpDay" class="wheel-select" aria-label="選擇日期"></select>
+              <span class="material-symbols-rounded wheel-chevron">unfold_more</span>
             </div>
           </div>
-          <div class="calendar-weekdays"><span>週日</span><span>週一</span><span>週二</span><span>週三</span><span>週四</span><span>週五</span><span>週六</span></div>
-          <div class="calendar-days-grid" id="medHistoryCalendarGrid" aria-label="服藥紀錄月曆"></div>
         </div>
+
+        <div class="calendar-section">
+          <div class="calendar-heading-row">
+            <h2 class="calendar-heading">日曆：</h2>
+            <span class="calendar-swipe-hint">可左右滑動切換月份</span>
+          </div>
+
+          <div class="m3-calendar-card" id="medHistorySwipeArea">
+            <div class="calendar-toolbar">
+              <div class="calendar-ym-selectors">
+                <div class="cal-ym-wrap">
+                  <select id="medHistoryYearSelect" class="cal-ym-select" aria-label="服藥紀錄日曆年份"></select>
+                  <span class="material-symbols-rounded cal-ym-chevron">expand_more</span>
+                </div>
+                <div class="cal-ym-wrap">
+                  <select id="medHistoryMonthSelect" class="cal-ym-select" aria-label="服藥紀錄日曆月份"></select>
+                  <span class="material-symbols-rounded cal-ym-chevron">expand_more</span>
+                </div>
+              </div>
+              <div class="calendar-nav-btns">
+                <button type="button" class="cal-icon-btn" id="medHistoryTodayBtn" title="回到今天" aria-label="回到今天">
+                  <span class="material-symbols-rounded">undo</span>
+                </button>
+                <button type="button" class="cal-icon-btn" id="medHistoryPrevMonth" title="上個月" aria-label="上個月">
+                  <span class="material-symbols-rounded">chevron_left</span>
+                </button>
+                <button type="button" class="cal-icon-btn" id="medHistoryNextMonth" title="下個月" aria-label="下個月">
+                  <span class="material-symbols-rounded">chevron_right</span>
+                </button>
+              </div>
+            </div>
+            <div class="calendar-weekdays"><span>週日</span><span>週一</span><span>週二</span><span>週三</span><span>週四</span><span>週五</span><span>週六</span></div>
+            <div class="calendar-days-grid" id="medHistoryCalendarGrid" aria-label="服藥紀錄月曆"></div>
+          </div>
+        </div>
+
         <div class="date-reminders-card">
           <div class="date-reminders-header"><span class="material-symbols-rounded">fact_check</span><span id="medHistorySelectedDate">請選擇日期</span></div>
           <div class="medication-history-list" id="medicationHistoryList" aria-live="polite"></div>

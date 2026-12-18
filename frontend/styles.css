@@ -618,8 +618,50 @@ body {
   accent-color: var(--md-sys-color-primary);
 }
 
+.med-history-picker-card {
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1.5px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.med-history-picker-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.cal-day-btn.is-selected-fill {
+  background: var(--md-sys-color-reminder-red);
+  color: #FFFFFF;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgba(217, 91, 85, 0.28);
+}
+
+.cal-day-btn.is-selected-fill:hover {
+  background: #C64A44;
+}
+
 .medication-checklist-label {
   font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.medication-checklist-time {
+  margin-left: auto;
+  font-family: 'Plus Jakarta Sans', var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-primary-container);
+  background: var(--md-sys-color-primary-container);
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
 }
 
 .prescription-thumb-open {
