@@ -501,7 +501,7 @@ def process_line_events(events: list[dict]):
                     reply_line_messages(reply_token, [build_today_medication_card(user_id)])
                 except Exception as exc:
                     print(f"今日用藥狀態回覆失敗：{exc}", flush=True)
-            elif reply_token:
+            elif reply_token and "使用" not in message:
                 try:
                     reply_line(reply_token, "忘記如何使用？傳送「使用」查看使用指南")
                 except Exception as exc:
