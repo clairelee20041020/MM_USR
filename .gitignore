@@ -6,4 +6,5 @@ __pycache__/
 .DS_Store
 .env
 *.sqlite3
-.venv/
+*.bak
+before_onedrive_merge_*/

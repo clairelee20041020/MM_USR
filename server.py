@@ -555,8 +555,14 @@ def process_line_events(events: list[dict]):
                     print(f"LINE 歡迎訊息失敗：{exc}", flush=True)
 
 
-def recognize_prescription_image(image_bytes: bytes) -> tuple[int, dict]:
-    """LINE 與網頁共用同一套多版本藥袋 OCR，避免呼叫不存在的空間辨識函式。"""
+def recognize_prescription_image(image_bytes: bytes, mode: str = "accurate") -> tuple[int, dict]:
+    """
+    LINE 與網頁共用同一套高解析（2600px）多濾鏡藥袋 OCR：
+    - 優先執行準確率最高的 normalized 中段裁切（去陰影＋去右側圖示干擾）。
+    - 一旦出現高分候選（score >= 600 且至少含一筆明確時段藥品）立即早停，兼顧準度與速度。
+    - mode='fast'（網頁同步上傳）：最多跑 6 輪，避免免費雲端 HTTP 逾時斷線。
+    - mode='accurate'（LINE 背景處理）：保留完整濾鏡輪數作為救援。
+    """
     if cv2 is None or np is None or pytesseract is None:
         return 503, {"error": "伺服器缺少 OCR Python 套件，請安裝 requirements.txt 後重啟。"}
     if not image_bytes:
@@ -567,6 +573,7 @@ def recognize_prescription_image(image_bytes: bytes) -> tuple[int, dict]:
     configure_tesseract()
     try:
         variants = preprocess_prescription_image(image_bytes)
+        variant_map = dict(variants)
         project_tessdata = BASE_DIR / ".pydeps" / "tessdata"
         if all((project_tessdata / f"{language}.traineddata").is_file() for language in ("chi_tra", "eng")):
             os.environ["TESSDATA_PREFIX"] = str(project_tessdata)
@@ -575,71 +582,89 @@ def recognize_prescription_image(image_bytes: bytes) -> tuple[int, dict]:
         if "chi_tra" not in available_languages:
             return 503, {"error": "Tesseract 尚未安裝繁體中文 chi_tra 語言資料。"}
         language = "chi_tra+eng" if "eng" in available_languages else "chi_tra"
+        max_passes = 6 if mode == "fast" else 16
+        early_stop_score = 600
+        passes_used = 0
         best_candidate = None
 
-        for variant_name, variant_image in variants:
-            page_modes = (6, 11) if variant_name == "normalized" else (6,)
-            recognition_inputs = [(variant_image, page_modes)]
-            if variant_name in ("normalized", "adaptive"):
-                image_height, image_width = variant_image.shape[:2]
-                body_crop = variant_image[
-                    int(image_height * 0.16):int(image_height * 0.80),
-                    int(image_width * 0.05):int(image_width * 0.78),
-                ]
-                if body_crop.size:
-                    recognition_inputs.append((body_crop, (6,)))
+        def is_good_enough(candidate: dict | None) -> bool:
+            if not candidate or candidate["score"] < early_stop_score:
+                return False
+            meds = candidate["prescription"].get("medications") or []
+            return any(bool(m.get("period")) for m in meds)
 
-            for recognition_image, modes in recognition_inputs:
-                for page_mode in modes:
-                    recognized_text = pytesseract.image_to_string(
-                        recognition_image,
-                        lang=language,
-                        config=f"--oem 1 --psm {page_mode}",
-                    ).strip()
-                    if not recognized_text:
-                        continue
-                    candidate_prescription, candidate_warnings = parse_prescription_text(recognized_text)
-                    candidate_score = score_prescription_candidate(candidate_prescription, recognized_text)
-                    if best_candidate is None or candidate_score > best_candidate["score"]:
-                        best_candidate = {
-                            "image": variant_image,
-                            "text": recognized_text,
-                            "prescription": candidate_prescription,
-                            "warnings": candidate_warnings,
-                            "score": candidate_score,
-                        }
+        def evaluate_text(recognized_text: str):
+            nonlocal best_candidate
+            if not recognized_text:
+                return
+            candidate_prescription, candidate_warnings = parse_prescription_text(recognized_text)
+            candidate_score = score_prescription_candidate(candidate_prescription, recognized_text)
+            if best_candidate is None or candidate_score > best_candidate["score"]:
+                best_candidate = {
+                    "text": recognized_text,
+                    "prescription": candidate_prescription,
+                    "warnings": candidate_warnings,
+                    "score": candidate_score,
+                }
 
-        normalized_image = dict(variants).get("normalized")
-        for focus_variant, focus_image in variants:
-            if focus_variant not in ("normalized", "adaptive", "contrast", "otsu"):
-                continue
-            image_height, image_width = focus_image.shape[:2]
-            product_crop = focus_image[
-                int(image_height * 0.25):int(image_height * 0.42),
-                int(image_width * 0.06):int(image_width * 0.92),
-            ]
-            instruction_crop = focus_image[
-                int(image_height * 0.39):int(image_height * 0.55),
-                int(image_width * 0.04):int(image_width * 0.96),
-            ]
+        def crop_body(vimg):
+            ih, iw = vimg.shape[:2]
+            return vimg[int(ih * 0.16):int(ih * 0.80), int(iw * 0.05):int(iw * 0.78)]
+
+        def run_focus_pass(vimg) -> str:
+            nonlocal passes_used
+            ih, iw = vimg.shape[:2]
+            product_crop = vimg[int(ih * 0.25):int(ih * 0.42), int(iw * 0.06):int(iw * 0.92)]
+            instruction_crop = vimg[int(ih * 0.39):int(ih * 0.55), int(iw * 0.04):int(iw * 0.96)]
+            parts = []
             if product_crop.size:
-                product_crop = cv2.resize(product_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-            if instruction_crop.size:
-                instruction_crop = cv2.resize(instruction_crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-            product_text = pytesseract.image_to_string(product_crop, lang=language, config="--oem 1 --psm 6").strip()
-            instruction_text = pytesseract.image_to_string(instruction_crop, lang=language, config="--oem 1 --psm 6").strip()
-            focused_text = "\n".join(part for part in (product_text, instruction_text) if part)
-            if focused_text:
-                candidate_prescription, candidate_warnings = parse_prescription_text(focused_text)
-                candidate_score = score_prescription_candidate(candidate_prescription, focused_text)
-                if best_candidate is None or candidate_score > best_candidate["score"]:
-                    best_candidate = {
-                        "image": normalized_image if normalized_image is not None else focus_image,
-                        "text": focused_text,
-                        "prescription": candidate_prescription,
-                        "warnings": candidate_warnings,
-                        "score": candidate_score,
-                    }
+                p_up = cv2.resize(product_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+                passes_used += 1
+                pt = pytesseract.image_to_string(p_up, lang=language, config="--oem 1 --psm 6").strip()
+                if pt:
+                    parts.append(pt)
+            if instruction_crop.size and passes_used < max_passes:
+                i_up = cv2.resize(instruction_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                passes_used += 1
+                it = pytesseract.image_to_string(i_up, lang=language, config="--oem 1 --psm 6").strip()
+                if it:
+                    parts.append(it)
+            return "\n".join(parts)
+
+        # 依實測命中率排序：最穩的 normalized-body-psm6 排第一，單藥袋 focus 排其後
+        scan_plan = [
+            ("normalized", "body", 6),
+            ("normalized", "full", 6),
+            ("normalized", "focus", 6),
+            ("contrast", "body", 6),
+            ("adaptive", "body", 6),
+            ("contrast", "full", 6),
+            ("adaptive", "focus", 6),
+            ("normalized", "full", 11),
+            ("adaptive", "full", 6),
+            ("contrast", "focus", 6),
+            ("otsu", "full", 6),
+            ("otsu", "focus", 6),
+        ]
+
+        for vname, region, psm in scan_plan:
+            if passes_used >= max_passes or is_good_enough(best_candidate):
+                break
+            vimg = variant_map.get(vname)
+            if vimg is None:
+                continue
+
+            if region == "focus":
+                if passes_used + 2 > max_passes:
+                    continue
+                evaluate_text(run_focus_pass(vimg))
+            else:
+                rec_img = crop_body(vimg) if region == "body" else vimg
+                if not rec_img.size:
+                    continue
+                passes_used += 1
+                txt = pytesseract.image_to_string(rec_img, lang=language, config=f"--oem 1 --psm {psm}").strip()
+                evaluate_text(txt)
 
         if best_candidate is None:
             raw_text = ""
@@ -1469,141 +1494,8 @@ class MedHelperHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": "沒有收到藥袋圖片。"})
             return
 
-        configure_tesseract()
-
-        try:
-            variants = preprocess_prescription_image(image_bytes)
-            project_tessdata = BASE_DIR / ".pydeps" / "tessdata"
-            has_project_languages = all(
-                (project_tessdata / f"{language}.traineddata").is_file()
-                for language in ("chi_tra", "eng")
-            )
-            if has_project_languages:
-                os.environ["TESSDATA_PREFIX"] = str(project_tessdata)
-
-            available_languages = pytesseract.get_languages(config="")
-            if "chi_tra" not in available_languages:
-                self.send_json(503, {
-                    "error": "Tesseract 尚未安裝繁體中文 chi_tra 語言資料。請安裝 Tesseract OCR 與繁體中文語言包後重試。"
-                })
-                return
-
-            language = "chi_tra+eng" if "eng" in available_languages else "chi_tra"
-            best_candidate = None
-            for variant_name, variant_image in variants:
-                page_modes = (6, 11) if variant_name == "normalized" else (6,)
-                recognition_inputs = [(variant_image, page_modes)]
-                if variant_name in ("normalized", "adaptive"):
-                    # 藥名與用法通常集中在藥袋中段；裁掉頁首／頁尾後再跑一次，
-                    # 讓小字在 Tesseract 的版面分析中佔更大比例。
-                    image_height, image_width = variant_image.shape[:2]
-                    body_crop = variant_image[
-                        int(image_height * 0.16):int(image_height * 0.80),
-                        int(image_width * 0.05):int(image_width * 0.78),
-                    ]
-                    if body_crop.size:
-                        recognition_inputs.append((body_crop, (6,)))
-
-                for recognition_image, page_modes in recognition_inputs:
-                    for page_mode in page_modes:
-                        config = f"--oem 1 --psm {page_mode}"
-                        recognized_text = pytesseract.image_to_string(
-                            recognition_image,
-                            lang=language,
-                            config=config,
-                        ).strip()
-                        if not recognized_text:
-                            continue
-
-                        candidate_prescription, candidate_warnings = parse_prescription_text(recognized_text)
-                        candidate_score = score_prescription_candidate(candidate_prescription, recognized_text)
-                        if best_candidate is None or candidate_score > best_candidate["score"]:
-                            best_candidate = {
-                                "image": variant_image,
-                                "text": recognized_text,
-                                "prescription": candidate_prescription,
-                                "warnings": candidate_warnings,
-                                "score": candidate_score,
-                            }
-
-            # 單藥藥袋常把藥名和用法分成兩條長橫列；分區辨識可避免
-            # Tesseract 被旁邊圖示、欄框及 QR code 影響版面判斷。
-            normalized_image = dict(variants).get("normalized")
-            for focus_variant, focus_image in variants:
-                if focus_variant not in ("normalized", "adaptive", "contrast", "otsu"):
-                    continue
-                image_height, image_width = focus_image.shape[:2]
-                # Include the complete product/dosage-form row and the entire
-                # administration line from every preprocessing variant. The
-                # clearest version changes by photo: adaptive handles faded
-                # print, while normalized/otsu often preserve text on wrinkled bags.
-                product_crop = focus_image[
-                    int(image_height * 0.25):int(image_height * 0.42),
-                    int(image_width * 0.06):int(image_width * 0.92),
-                ]
-                instruction_crop = focus_image[
-                    int(image_height * 0.39):int(image_height * 0.55),
-                    int(image_width * 0.04):int(image_width * 0.96),
-                ]
-                if product_crop.size:
-                    product_crop = cv2.resize(
-                        product_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC
-                    )
-                if instruction_crop.size:
-                    instruction_crop = cv2.resize(
-                        instruction_crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC
-                    )
-                product_text = pytesseract.image_to_string(
-                    product_crop,
-                    lang=language,
-                    config="--oem 1 --psm 6",
-                ).strip()
-                instruction_text = pytesseract.image_to_string(
-                    instruction_crop,
-                    lang=language,
-                    config="--oem 1 --psm 6",
-                ).strip()
-                focused_text = "\n".join(part for part in (product_text, instruction_text) if part)
-                if focused_text:
-                    candidate_prescription, candidate_warnings = parse_prescription_text(focused_text)
-                    candidate_score = score_prescription_candidate(candidate_prescription, focused_text)
-                    if best_candidate is None or candidate_score > best_candidate["score"]:
-                        best_candidate = {
-                            "image": normalized_image if normalized_image is not None else focus_image,
-                            "text": focused_text,
-                            "prescription": candidate_prescription,
-                            "warnings": candidate_warnings,
-                            "score": candidate_score,
-                        }
-
-            if best_candidate is None:
-                processed = variants[0][1]
-                raw_text = ""
-                prescription, warnings = parse_prescription_text(raw_text)
-            else:
-                processed = best_candidate["image"]
-                raw_text = best_candidate["text"]
-                prescription = best_candidate["prescription"]
-                warnings = best_candidate["warnings"]
-
-            encoded_ok, processed_png = cv2.imencode(".png", processed)
-            if not encoded_ok:
-                raise RuntimeError("無法建立前處理影像預覽。")
-
-            self.send_json(200, {
-                "status": "ok",
-                "rawText": raw_text,
-                "processedImage": base64.b64encode(processed_png.tobytes()).decode("ascii"),
-                "prescription": prescription,
-                "warnings": warnings,
-            })
-        except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
-        except Exception as exc:
-            message = str(exc)
-            if "Tesseract" in type(exc).__name__ or "tessdata" in message.lower():
-                message = "找不到 Tesseract 執行檔或繁體中文語言包。請依 README 安裝 OCR 元件後重試。"
-            self.send_json(503, {"error": f"藥袋辨識失敗：{message}"})
+        status, payload = recognize_prescription_image(image_bytes, mode="fast")
+        self.send_json(status, payload)
 
 
     def handle_tts(self, query_string: str):
